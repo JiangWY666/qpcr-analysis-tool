@@ -20,7 +20,7 @@ except ImportError:
     from _fixtures import SAMPLE_FILE, requires_sample_file
 
 from openpyxl import Workbook, load_workbook  # noqa: E402
-from PySide6.QtWidgets import QApplication  # noqa: E402 - 必须在设置环境变量之后
+from PySide6.QtWidgets import QApplication, QWidget  # noqa: E402 - 必须在设置环境变量之后
 
 from qpcr_tool.analysis import AnalysisError  # noqa: E402
 from qpcr_tool.gui import (  # noqa: E402
@@ -368,6 +368,38 @@ class GuiSmokeTest(unittest.TestCase):
 
         params = {row[0]: row[1] for row in rows if isinstance(row[0], str)}
         self.assertEqual(params["复孔处理模式"], "技术复孔取平均")
+
+    def test_12_typography_scale_and_font_sync(self) -> None:
+        """字号统一为 3 档，放大字号后宽表基因行和字号框同步更新且无裁切。"""
+        demo = os.path.join(
+            os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+            "examples",
+            "demo_qPCR_data.xlsx",
+        )
+        self.window.show()
+        self.window.load_file(demo)
+        self.window.run_analysis()
+        self.app.processEvents()
+
+        # 默认 10pt 下仅存在 9 / 10 / 11pt 三档字号
+        sizes_10 = {
+            round(w.font().pointSizeF(), 1)
+            for w in self.window.findChildren(QWidget)
+            if w.isVisible()
+        }
+        self.assertTrue(sizes_10.issubset({9.0, 10.0, 11.0}), f"意外字号: {sizes_10}")
+
+        # 放大到 13pt 后，宽表基因标题行也必须同步到 13pt，且字号数字框不被裁切
+        self.window.font_size_spin.setValue(13.0)
+        self.app.processEvents()
+        self.app.processEvents()
+        gene_item = self.window.wide_view.item(0, 0)
+        self.assertIsNotNone(gene_item)
+        self.assertAlmostEqual(gene_item.font().pointSizeF(), 13.0, places=1)
+        self.assertGreaterEqual(
+            self.window.font_size_spin.width(),
+            self.window.font_size_spin.sizeHint().width(),
+        )
 
 
 if __name__ == "__main__":

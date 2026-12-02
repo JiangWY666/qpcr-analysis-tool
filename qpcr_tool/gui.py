@@ -13,7 +13,7 @@ import tempfile
 import traceback
 from typing import Callable
 
-from PySide6.QtCore import QRectF, QTimer, QUrl, Qt
+from PySide6.QtCore import QRectF, QSize, QTimer, QUrl, Qt
 from PySide6.QtGui import (
     QBrush,
     QColor,
@@ -21,10 +21,15 @@ from PySide6.QtGui import (
     QDragEnterEvent,
     QDropEvent,
     QFont,
+    QFontMetrics,
+    QIcon,
     QImage,
     QPainter,
+    QPainterPath,
     QPalette,
     QPen,
+    QPixmap,
+    QResizeEvent,
 )
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -38,6 +43,7 @@ from PySide6.QtWidgets import (
     QDoubleSpinBox,
     QFileDialog,
     QFrame,
+    QGridLayout,
     QHBoxLayout,
     QHeaderView,
     QLabel,
@@ -51,6 +57,7 @@ from PySide6.QtWidgets import (
     QScrollArea,
     QSizePolicy,
     QSplitter,
+    QStackedWidget,
     QTableWidget,
     QTableWidgetItem,
     QTabWidget,
@@ -98,11 +105,17 @@ CONTROL_KEYWORDS = (
     "vehicle", "veh", "normal", "untreated", "blank",
 )
 
-COLOR_INVALID = QColor("#E6EAEC")   # Cq 无效孔
-COLOR_FLAGGED = QColor("#F7E6C4")   # 复孔离散度偏高
-COLOR_CONTROL = QColor("#D7EDEC")   # 对照组所在列
-COLOR_SECTION = QColor("#E7F3F2")   # 配对预览里的样本小节标题
-COLOR_AMBIGUOUS = QColor("#F3D4B0") # 配对预览里方向有歧义的样本
+COLOR_INVALID = QColor("#F5F6F8")         # Cq 无效孔背景
+COLOR_INVALID_INK = QColor("#A1A1AA")     # Cq 无效孔弱化文字
+COLOR_FLAGGED = QColor("#FFF8EB")         # 复孔离散度偏高
+COLOR_CONTROL = QColor("#F2FAF8")         # 对照组所在列数据底色
+COLOR_CONTROL_HEADER = QColor("#E4F4F0")  # 对照组表头底色
+COLOR_WIDE_HEADER = QColor("#F8F9FB")     # 宽表基因行 / 分组行底色
+COLOR_SECTION = QColor("#F6F7F9")         # 配对预览里的样本小节标题
+COLOR_SECTION_INK = QColor("#18181B")     # 配对预览小节标题文字
+COLOR_AMBIGUOUS = QColor("#FEF2D6")       # 配对预览里方向有歧义的样本
+COLOR_AMBIGUOUS_INK = QColor("#92400E")   # 配对预览歧义提示文字
+COLOR_ACCENT = QColor("#0F766E")          # 克制的实验室深青强调色
 
 # 界面字体：Windows 用微软雅黑，macOS 回退到苹方
 UI_FONT_FAMILIES = (
@@ -147,13 +160,13 @@ MERGE_TOOLTIP = (
 
 APP_QSS = """
 QMainWindow, QDialog, QWidget#centralHost {
-    background-color: #E7EEF0;
-    color: #1A2A2E;
+    background-color: #FFFFFF;
+    color: #18181B;
 }
 QLabel, QCheckBox, QRadioButton {
     background: transparent;
 }
-QWidget#cellHost, QWidget#leftPanel, QWidget#tabPage, QWidget#actionBar {
+QWidget#tabPage, QWidget#leftPanel, QWidget#exportCluster, QWidget#emptyHost {
     background: transparent;
     border: none;
 }
@@ -162,183 +175,424 @@ QScrollArea#resultScroll, QScrollArea#resultScroll > QWidget > QWidget {
     background: transparent;
     border: none;
 }
-QFrame#sectionCard {
-    background-color: #FBFCFC;
-    border: 1px solid #D2DCDE;
-    border-radius: 10px;
+
+/* ---- 顶栏命令条 ---- */
+QFrame#commandBar {
+    background-color: #FFFFFF;
+    border: none;
+    border-bottom: 1px solid #EAECEF;
 }
-QFrame#sectionPlain {
-    background: transparent;
+QPushButton#filePill {
+    background-color: #F4F5F7;
+    border: 1px solid #EAECEF;
+    border-radius: 8px;
+    padding: 5px 12px;
+    min-height: 22px;
+    color: #18181B;
+    text-align: left;
+}
+QPushButton#filePill:hover {
+    background-color: #ECEEF2;
+    border-color: #DCDFE5;
+}
+QPushButton#filePill:pressed {
+    background-color: #E4E6EC;
+}
+QLabel#kpiStrip {
+    color: #71717A;
+    padding: 0 4px;
+}
+
+/* ---- 左侧无框检查器 + 右侧纯白主画布 ---- */
+QFrame#inspectorPane {
+    background-color: #F7F8FA;
+    border: none;
+    border-right: 1px solid #EAECEF;
+}
+QFrame#inspectorFooter {
+    background-color: #F7F8FA;
+    border: none;
+    border-top: 1px solid #EAECEF;
+}
+QFrame#canvasPane {
+    background-color: #FFFFFF;
     border: none;
 }
+QFrame#hDivider {
+    background-color: #E8EAEE;
+    border: none;
+    min-height: 1px;
+    max-height: 1px;
+}
+QFrame#vDivider {
+    background-color: #E5E7EB;
+    border: none;
+    min-width: 1px;
+    max-width: 1px;
+}
+QFrame#tableShell {
+    background-color: #FFFFFF;
+    border: 1px solid #E6E8EC;
+    border-radius: 8px;
+}
+QFrame#dropZone {
+    background-color: #FAFAFB;
+    border: 1.5px dashed #D4D4D8;
+    border-radius: 16px;
+}
+
+/* ---- 排版角色 ---- */
 QLabel#sectionTitle {
-    color: #0B6F6A;
-    padding: 0 0 8px 0;
-    border-bottom: 1px solid #D5E3E4;
+    color: #18181B;
+    padding: 0;
     margin: 0;
 }
 QLabel#fieldLabel {
-    color: #5E7176;
+    color: #52525B;
 }
-QLineEdit {
+QLabel#hintLabel {
+    color: #8C919B;
+    padding: 0;
+}
+QLabel#metaBadge {
+    color: #0F766E;
+    background-color: #E8F6F3;
+    border-radius: 9px;
+    padding: 2px 9px;
+}
+QLabel#metaBadgeMuted {
+    color: #92400E;
+    background-color: #FEF3C7;
+    border-radius: 9px;
+    padding: 2px 9px;
+}
+QLabel#metaPillNeutral {
+    color: #71717A;
+    background-color: #F3F4F6;
+    border-radius: 9px;
+    padding: 2px 9px;
+}
+QLabel#healthyStatus {
+    color: #0F766E;
+    padding: 4px 0;
+}
+QLabel#helpBadge {
+    background-color: transparent;
+    border: 1px solid #D4D4D8;
+    border-radius: 9px;
+    color: #71717A;
+    min-width: 18px;
+    max-width: 18px;
+    min-height: 18px;
+    max-height: 18px;
+    padding: 0;
+}
+QLabel#helpBadge:hover {
+    border-color: #A1A1AA;
+    color: #18181B;
+}
+QLabel#alertBanner {
+    background-color: #FFFBEB;
+    border: none;
+    border-bottom: 1px solid #F3D9A4;
+    border-left: 3px solid #D97706;
+    color: #92400E;
+    padding: 8px 18px;
+}
+
+/* ---- 输入与下拉 ---- */
+QLineEdit, QComboBox, QAbstractSpinBox {
     background-color: #FFFFFF;
-    border: 1px solid #C9D5D7;
-    border-radius: 6px;
-    padding: 5px 10px;
+    border: 1px solid #E2E4E9;
+    border-radius: 7px;
+    padding: 4px 10px;
     min-height: 22px;
-    selection-background-color: #0B6F6A;
+    color: #18181B;
+    selection-background-color: #18181B;
     selection-color: #FFFFFF;
 }
-QComboBox, QAbstractSpinBox {
-    background-color: #FFFFFF;
-    border: 1px solid #C9D5D7;
-    border-radius: 6px;
-    padding: 5px 8px 5px 10px;
-    min-height: 22px;
-    min-width: 72px;
-    selection-background-color: #0B6F6A;
-    selection-color: #FFFFFF;
-}
-QLineEdit:read-only {
-    background-color: #F3F6F7;
-    color: #5E7176;
+QComboBox:hover, QAbstractSpinBox:hover {
+    border-color: #C4C8D0;
 }
 QLineEdit:focus, QComboBox:focus, QAbstractSpinBox:focus {
-    border: 1px solid #0B6F6A;
+    border: 1px solid #18181B;
 }
+QComboBox:disabled, QAbstractSpinBox:disabled {
+    background-color: #F4F5F7;
+    color: #A1A1AA;
+    border-color: #EAECEF;
+}
+QComboBox QAbstractItemView {
+    background-color: #FFFFFF;
+    border: 1px solid #E2E4E9;
+    border-radius: 7px;
+    padding: 4px;
+    outline: none;
+    selection-background-color: #F4F5F7;
+    selection-color: #18181B;
+}
+
+/* ---- 按钮体系（黑曜石主色 / 轮廓 / 幽灵 / 图标） ---- */
 QPushButton {
     background-color: #FFFFFF;
-    border: 1px solid #C9D5D7;
-    border-radius: 6px;
-    padding: 7px 16px;
-    min-height: 22px;
+    border: 1px solid #E2E4E9;
+    border-radius: 7px;
+    padding: 5px 13px;
+    min-height: 20px;
+    color: #18181B;
 }
 QPushButton:hover {
-    background-color: #E7F3F2;
-    border-color: #0B6F6A;
+    background-color: #F7F8FA;
+    border-color: #C4C8D0;
 }
 QPushButton:pressed {
-    background-color: #D7EDEC;
+    background-color: #ECEEF2;
 }
 QPushButton:disabled {
-    background-color: #F3F6F7;
-    color: #9AABAF;
-    border-color: #D5E0E2;
+    background-color: #FAFAFB;
+    color: #B4B8C2;
+    border-color: #F0F1F4;
+}
+QPushButton#ghostButton {
+    background-color: transparent;
+    border: 1px solid transparent;
+    border-radius: 7px;
+    padding: 5px 10px;
+    min-height: 20px;
+    color: #52525B;
+}
+QPushButton#ghostButton:hover {
+    background-color: #F3F4F6;
+    color: #18181B;
+}
+QPushButton#ghostButton:pressed {
+    background-color: #E8EAEE;
+}
+QPushButton#ghostButton:disabled {
+    background-color: transparent;
+    color: #C4C8D0;
+}
+QPushButton#subtleButton {
+    background-color: #F4F5F7;
+    border: 1px solid transparent;
+    border-radius: 7px;
+    padding: 5px 11px;
+    min-height: 20px;
+    color: #27272A;
+}
+QPushButton#subtleButton:hover {
+    background-color: #E8EAEE;
+    color: #18181B;
+}
+QPushButton#subtleButton:pressed {
+    background-color: #DFE2E8;
+}
+QPushButton#subtleButton:disabled {
+    background-color: #F8F9FB;
+    color: #C4C8D0;
+}
+QPushButton#iconButton {
+    background-color: transparent;
+    border: 1px solid transparent;
+    border-radius: 6px;
+    min-width: 26px;
+    max-width: 26px;
+    min-height: 26px;
+    max-height: 26px;
+    padding: 0;
+    color: #52525B;
+}
+QPushButton#iconButton:hover {
+    background-color: #EAECEF;
+    color: #18181B;
+}
+QPushButton#iconButton:pressed {
+    background-color: #DFE2E8;
+}
+QPushButton#iconButton:disabled {
+    background-color: transparent;
+    color: #C8CCD4;
 }
 QPushButton#primaryButton {
-    background-color: #0B6F6A;
-    border: 1px solid #0B6F6A;
+    background-color: #18181B;
+    border: 1px solid #18181B;
+    border-radius: 8px;
     color: #FFFFFF;
-    padding: 8px 28px;
+    padding: 8px 20px;
+    min-height: 24px;
 }
 QPushButton#primaryButton:hover {
-    background-color: #095C58;
-    border-color: #095C58;
+    background-color: #27272A;
+    border-color: #27272A;
 }
 QPushButton#primaryButton:pressed {
-    background-color: #084845;
-    border-color: #084845;
+    background-color: #09090B;
 }
 QPushButton#primaryButton:disabled {
-    background-color: #A9CBC9;
-    border-color: #A9CBC9;
-    color: #F4FAFA;
+    background-color: #E4E4E7;
+    border-color: #E4E4E7;
+    color: #A1A1AA;
 }
+QPushButton#primaryButtonStale {
+    background-color: #0F766E;
+    border: 1px solid #0F766E;
+    border-radius: 8px;
+    color: #FFFFFF;
+    padding: 8px 20px;
+    min-height: 24px;
+}
+QPushButton#primaryButtonStale:hover {
+    background-color: #0D645D;
+    border-color: #0D645D;
+}
+QPushButton#primaryButtonStale:pressed {
+    background-color: #094C47;
+}
+
+/* ---- 列表与表格（纯白极简风） ---- */
 QAbstractItemView {
     background-color: #FFFFFF;
-    alternate-background-color: #F7FAFA;
     outline: none;
     border: none;
     padding: 0;
 }
-QListWidget#insetList {
-    background-color: #F4F8F8;
+QListWidget#inspectorList {
+    background-color: transparent;
     border: none;
-}
-QListWidget#insetList::item {
-    padding: 6px 8px;
-    border-radius: 4px;
-}
-QTableWidget, QTextEdit {
-    background-color: #FFFFFF;
-    alternate-background-color: #F7FAFA;
-    border: 1px solid #D2DCDE;
-    border-radius: 0;
     padding: 0;
-    gridline-color: #E4EBEC;
-    selection-background-color: #C5E4E2;
-    selection-color: #1A2A2E;
+}
+QListWidget#inspectorList::item {
+    padding: 6px 8px;
+    border-radius: 6px;
+    color: #27272A;
+}
+QListWidget#inspectorList::item:hover {
+    background-color: #ECEEF2;
+}
+QListWidget#inspectorList::item:selected {
+    background-color: #E8F6F3;
+    color: #0F766E;
+}
+QTableWidget {
+    background-color: #FFFFFF;
+    border: none;
+    padding: 0;
+    gridline-color: #EFF0F3;
+    selection-background-color: #EEF7F5;
+    selection-color: #18181B;
+}
+QTableWidget#cleanTable::item {
+    padding: 6px 10px;
+    border-bottom: 1px solid #F2F3F6;
+}
+QTableWidget#matrixTable {
+    border: 1px solid #ECEEF2;
+}
+QTableWidget#matrixTable::item {
+    padding: 6px 12px;
+}
+QTableWidget::item:selected {
+    background-color: #EEF7F5;
+    color: #18181B;
 }
 QHeaderView {
-    background-color: #F0F5F6;
+    background-color: #FAFAFB;
+    border: none;
 }
 QHeaderView::section {
-    background-color: #F0F5F6;
-    color: #3E5559;
+    background-color: #FAFAFB;
+    color: #71717A;
     border: none;
-    border-right: 1px solid #D5E0E2;
-    border-bottom: 1px solid #D5E0E2;
+    border-bottom: 1px solid #EAECEF;
     padding: 8px 10px;
 }
 QTableCornerButton::section {
-    background-color: #F0F5F6;
+    background-color: #FAFAFB;
     border: none;
 }
-QTableWidget::item {
-    padding: 6px 10px;
+QTextEdit#warningView {
+    background-color: #FFFBEB;
+    border: 1px solid #F3D9A4;
+    border-radius: 8px;
+    padding: 10px 14px;
+    color: #92400E;
 }
-QTableWidget::item:selected {
-    background-color: #C5E4E2;
-    color: #1A2A2E;
+
+/* ---- 画布顶栏与苹果风格胶囊分段控件 ---- */
+QFrame#canvasHeader {
+    background-color: #FFFFFF;
+    border: none;
+    border-bottom: 1px solid #EAECEF;
 }
-QTabWidget::pane {
-    border: 1px solid #D2DCDE;
-    border-radius: 10px;
-    background-color: #FBFCFC;
-    top: 0;
-    margin-top: 6px;
+QFrame#segmentedTrack {
+    background-color: #F2F3F6;
+    border: none;
+    border-radius: 9px;
+}
+QPushButton#segTab {
+    background-color: transparent;
+    border: 1px solid transparent;
+    border-radius: 7px;
+    padding: 5px 15px;
+    min-height: 20px;
+    color: #71717A;
+}
+QPushButton#segTab:hover:!checked {
+    color: #18181B;
+}
+QPushButton#segTab:checked {
+    background-color: #FFFFFF;
+    border: 1px solid #E5E7EB;
+    color: #18181B;
+}
+QTabWidget#studioTabs::pane {
+    border: none;
+    background-color: #FFFFFF;
+    margin: 0;
     padding: 0;
 }
-QTabBar::tab {
-    background-color: transparent;
-    color: #5E7176;
-    border: none;
-    border-bottom: 2px solid transparent;
-    margin-right: 4px;
-    padding: 8px 16px;
-}
-QTabBar::tab:selected {
-    background-color: transparent;
-    color: #0B6F6A;
-    border-bottom: 2px solid #0B6F6A;
-}
-QTabBar::tab:hover {
-    color: #1A2A2E;
-}
+
 QCheckBox, QRadioButton {
-    spacing: 8px;
+    spacing: 7px;
+    color: #27272A;
 }
+QCheckBox:disabled, QRadioButton:disabled {
+    color: #A1A1AA;
+}
+QCheckBox#toggleSwitch {
+    spacing: 0px;
+}
+
+/* ---- 极细隐形滚动条 ---- */
 QScrollBar:vertical {
-    background: #E7EEF0;
-    width: 12px;
-    margin: 0;
+    background: transparent;
+    width: 6px;
+    margin: 2px 0;
 }
 QScrollBar::handle:vertical {
-    background: #9AABAF;
-    border-radius: 5px;
+    background: #D4D4D8;
+    border-radius: 3px;
     min-height: 28px;
 }
+QScrollBar::handle:vertical:hover {
+    background: #A1A1AA;
+}
 QScrollBar:horizontal {
-    background: #E7EEF0;
-    height: 12px;
-    margin: 0;
+    background: transparent;
+    height: 6px;
+    margin: 0 2px;
 }
 QScrollBar::handle:horizontal {
-    background: #9AABAF;
-    border-radius: 5px;
+    background: #D4D4D8;
+    border-radius: 3px;
     min-width: 28px;
 }
-QScrollBar::add-line, QScrollBar::sub-line {
+QScrollBar::handle:horizontal:hover {
+    background: #A1A1AA;
+}
+QScrollBar::add-line, QScrollBar::sub-line,
+QScrollBar::add-page, QScrollBar::sub-page {
+    background: transparent;
     width: 0;
     height: 0;
 }
@@ -346,36 +600,16 @@ QSplitter::handle {
     background: transparent;
 }
 QSplitter::handle:horizontal {
-    width: 12px;
-}
-QSplitter::handle:vertical {
-    height: 12px;
+    width: 1px;
 }
 QStatusBar {
-    background-color: #DDE6E8;
-    color: #5E7176;
-    padding: 2px 8px;
+    background-color: #FAFAFB;
+    color: #8C919B;
+    border-top: 1px solid #EAECEF;
+    padding: 2px 16px;
 }
-QLabel#summaryLabel {
-    color: #3E5559;
-    padding-top: 2px;
-}
-QLabel#hintLabel {
-    color: #6A7E83;
-    padding-top: 2px;
-}
-QLabel#alertBanner {
-    background-color: #F8EDD4;
-    border: 1px solid #D4A24A;
-    border-radius: 6px;
-    color: #7A4E00;
-    padding: 10px 12px;
-}
-QLabel#helpBadge {
-    background-color: #E3EEEF;
-    border-radius: 10px;
-    color: #0B6F6A;
-    padding: 2px 8px;
+QStatusBar::item {
+    border: none;
 }
 """
 
@@ -448,13 +682,13 @@ def _ui_font(point_size: float, weight: QFont.Weight = QFont.Weight.Normal) -> Q
 def _light_palette() -> QPalette:
     """Fusion 在系统暗色模式下会把未覆盖的区域画成黑块，这里锁死浅色底。"""
     palette = QPalette()
-    ink = QColor("#1A2A2E")
-    mute = QColor("#5E7176")
+    ink = QColor("#18181B")
+    mute = QColor("#71717A")
     paper = QColor("#FFFFFF")
-    bench = QColor("#E7EEF0")
-    stripe = QColor("#F7FAFA")
-    fam = QColor("#0B6F6A")
-    palette.setColor(QPalette.ColorRole.Window, bench)
+    bench = QColor("#F7F8FA")
+    stripe = QColor("#FAFAFB")
+    accent = QColor("#0F766E")
+    palette.setColor(QPalette.ColorRole.Window, paper)
     palette.setColor(QPalette.ColorRole.WindowText, ink)
     palette.setColor(QPalette.ColorRole.Base, paper)
     palette.setColor(QPalette.ColorRole.AlternateBase, stripe)
@@ -462,68 +696,235 @@ def _light_palette() -> QPalette:
     palette.setColor(QPalette.ColorRole.Button, paper)
     palette.setColor(QPalette.ColorRole.ButtonText, ink)
     palette.setColor(QPalette.ColorRole.BrightText, paper)
-    palette.setColor(QPalette.ColorRole.Highlight, fam)
+    palette.setColor(QPalette.ColorRole.Highlight, accent)
     palette.setColor(QPalette.ColorRole.HighlightedText, paper)
     palette.setColor(QPalette.ColorRole.ToolTipBase, paper)
     palette.setColor(QPalette.ColorRole.ToolTipText, ink)
     palette.setColor(QPalette.ColorRole.PlaceholderText, mute)
     palette.setColor(QPalette.ColorRole.Light, paper)
-    palette.setColor(QPalette.ColorRole.Midlight, QColor("#F0F5F6"))
-    palette.setColor(QPalette.ColorRole.Mid, QColor("#D2DCDE"))
+    palette.setColor(QPalette.ColorRole.Midlight, bench)
+    palette.setColor(QPalette.ColorRole.Mid, QColor("#E6E8EC"))
     palette.setColor(QPalette.ColorRole.Dark, mute)
-    palette.setColor(QPalette.ColorRole.Shadow, QColor("#C5D4D6"))
+    palette.setColor(QPalette.ColorRole.Shadow, QColor("#D4D4D8"))
     return palette
 
 
 def _ui_icon_dir() -> str:
-    folder = os.path.join(tempfile.gettempdir(), "qpcr-analysis-tool-ui")
+    folder = os.path.join(tempfile.gettempdir(), "qpcr-analysis-tool-ui-v4")
     os.makedirs(folder, exist_ok=True)
     return folder
 
 
 def _paint_chevron(path: str, direction: str) -> None:
-    """画一枚清晰的三角箭头，避免 Fusion 把原生上下按钮画没。"""
-    image = QImage(20, 20, QImage.Format.Format_ARGB32)
+    """2x 抗锯齿细箭头，避免 Fusion 原生箭头缺失或锯齿。"""
+    image = QImage(32, 32, QImage.Format.Format_ARGB32)
     image.fill(0)
     painter = QPainter(image)
     painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-    pen = QPen(QColor("#3E5559"))
-    pen.setWidthF(2.0)
+    pen = QPen(QColor("#71717A"))
+    pen.setWidthF(2.6)
     pen.setCapStyle(Qt.PenCapStyle.RoundCap)
     pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
     painter.setPen(pen)
     if direction == "down":
-        painter.drawLine(5, 7, 10, 13)
-        painter.drawLine(10, 13, 15, 7)
+        painter.drawLine(8, 12, 16, 20)
+        painter.drawLine(16, 20, 24, 12)
     else:
-        painter.drawLine(5, 13, 10, 7)
-        painter.drawLine(10, 7, 15, 13)
+        painter.drawLine(8, 20, 16, 12)
+        painter.drawLine(16, 12, 24, 20)
     painter.end()
     image.save(path)
 
 
-def _paint_checkbox(path: str, checked: bool) -> None:
-    """自绘带方框的勾选标记，避免只剩一个漂浮的对勾。"""
+def _paint_checkbox(path: str, checked: bool, *, disabled: bool = False) -> None:
+    """2x 自绘圆角勾选框，覆盖普通与禁用状态，统一所有控件和表格。"""
+    image = QImage(32, 32, QImage.Format.Format_ARGB32)
+    image.fill(0)
+    painter = QPainter(image)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    box = QRectF(3.5, 3.5, 25.0, 25.0)
+    if checked:
+        fill = QColor("#B4CECB") if disabled else QColor("#0F766E")
+        painter.setBrush(fill)
+        painter.setPen(QPen(fill, 1.4))
+        painter.drawRoundedRect(box, 6.5, 6.5)
+        pen = QPen(QColor("#FFFFFF"))
+        pen.setWidthF(2.8)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+        painter.setPen(pen)
+        painter.drawLine(9, 16, 14, 21)
+        painter.drawLine(14, 21, 23, 11)
+    else:
+        fill = QColor("#F4F5F7") if disabled else QColor("#FFFFFF")
+        stroke = QColor("#D4D4D8") if disabled else QColor("#C4C8D0")
+        painter.setBrush(fill)
+        painter.setPen(QPen(stroke, 2.0))
+        painter.drawRoundedRect(box, 6.5, 6.5)
+    painter.end()
+    image.save(path)
+
+
+def _paint_toggle(path: str, checked: bool, *, disabled: bool = False) -> None:
+    """2x 自绘胶囊拨动开关（Toggle Switch）。"""
+    image = QImage(72, 40, QImage.Format.Format_ARGB32)
+    image.fill(0)
+    painter = QPainter(image)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    if checked:
+        track = QColor("#B4CECB") if disabled else QColor("#0F766E")
+    else:
+        track = QColor("#E4E4E7") if disabled else QColor("#D4D4D8")
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(track)
+    painter.drawRoundedRect(QRectF(2.0, 2.0, 68.0, 36.0), 18.0, 18.0)
+
+    knob_x = 37.0 if checked else 5.0
+    painter.setBrush(QColor(0, 0, 0, 22))
+    painter.drawEllipse(QRectF(knob_x, 6.0, 30.0, 30.0))
+    painter.setBrush(QColor("#FFFFFF"))
+    painter.drawEllipse(QRectF(knob_x, 5.0, 30.0, 30.0))
+    painter.end()
+    image.save(path)
+
+
+def _paint_brand_mark(path: str) -> None:
+    """2x 极简品牌图标：黑曜石圆角方底 + qPCR 扩增 S 曲线。"""
+    image = QImage(56, 56, QImage.Format.Format_ARGB32)
+    image.fill(0)
+    painter = QPainter(image)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(QColor("#18181B"))
+    painter.drawRoundedRect(QRectF(2.0, 2.0, 52.0, 52.0), 13.0, 13.0)
+
+    # 极简基线
+    base_pen = QPen(QColor(255, 255, 255, 45))
+    base_pen.setWidthF(2.0)
+    painter.setPen(base_pen)
+    painter.drawLine(12, 40, 44, 40)
+
+    # S 型扩增曲线（青白双轨）
+    curve = QPainterPath()
+    curve.moveTo(12.0, 39.0)
+    curve.cubicTo(24.0, 39.0, 25.0, 16.0, 44.0, 16.0)
+    pen = QPen(QColor("#2DD4BF"))
+    pen.setWidthF(4.0)
+    pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+    painter.setPen(pen)
+    painter.setBrush(Qt.BrushStyle.NoBrush)
+    painter.drawPath(curve)
+
+    # Ct 拐点微光圆点
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(QColor("#FFFFFF"))
+    painter.drawEllipse(QRectF(24.0, 24.5, 7.0, 7.0))
+    painter.end()
+    image.save(path)
+
+
+def _paint_file_icon(path: str) -> None:
+    """2x 极简文档线框图标。"""
+    image = QImage(32, 32, QImage.Format.Format_ARGB32)
+    image.fill(0)
+    painter = QPainter(image)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    pen = QPen(QColor("#52525B"))
+    pen.setWidthF(2.2)
+    pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+    pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+    painter.setPen(pen)
+    doc = QPainterPath()
+    doc.moveTo(8.0, 5.0)
+    doc.lineTo(19.0, 5.0)
+    doc.lineTo(25.0, 11.0)
+    doc.lineTo(25.0, 27.0)
+    doc.lineTo(8.0, 27.0)
+    doc.closeSubpath()
+    painter.drawPath(doc)
+    painter.drawLine(19, 5, 19, 11)
+    painter.drawLine(19, 11, 25, 11)
+    painter.end()
+    image.save(path)
+
+
+def _paint_drop_plate(path: str) -> None:
+    """2x 极简 96 孔板几何插画，用于未导入文件时的空白引导页。"""
+    image = QImage(128, 96, QImage.Format.Format_ARGB32)
+    image.fill(0)
+    painter = QPainter(image)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    painter.setBrush(QColor("#FFFFFF"))
+    painter.setPen(QPen(QColor("#D4D4D8"), 2.4))
+    painter.drawRoundedRect(QRectF(6.0, 6.0, 116.0, 84.0), 14.0, 14.0)
+
+    highlights = {(0, 1), (1, 2), (1, 3), (2, 1)}
+    for r in range(3):
+        for c in range(5):
+            cx = 22.0 + c * 21.0
+            cy = 24.0 + r * 24.0
+            if (r, c) in highlights:
+                painter.setBrush(QColor("#0F766E"))
+                painter.setPen(Qt.PenStyle.NoPen)
+            else:
+                painter.setBrush(QColor("#F4F5F7"))
+                painter.setPen(QPen(QColor("#E4E4E7"), 1.6))
+            painter.drawEllipse(QRectF(cx - 6.5, cy - 6.5, 13.0, 13.0))
+    painter.end()
+    image.save(path)
+
+
+def _paint_dot(path: str, fill_hex: str, border_hex: str) -> None:
+    """2x 极简圆点图例图标。"""
     image = QImage(20, 20, QImage.Format.Format_ARGB32)
     image.fill(0)
     painter = QPainter(image)
     painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-    box = QRectF(2.5, 2.5, 15.0, 15.0)
-    if checked:
-        painter.setBrush(QColor("#0B6F6A"))
-        painter.setPen(QPen(QColor("#0B6F6A"), 1.2))
-        painter.drawRoundedRect(box, 3.0, 3.0)
-        pen = QPen(QColor("#FFFFFF"))
-        pen.setWidthF(2.0)
-        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
-        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
-        painter.setPen(pen)
-        painter.drawLine(6, 10, 9, 14)
-        painter.drawLine(9, 14, 15, 7)
+    painter.setBrush(QColor(fill_hex))
+    painter.setPen(QPen(QColor(border_hex), 2.0))
+    painter.drawEllipse(QRectF(3.0, 3.0, 14.0, 14.0))
+    painter.end()
+    image.save(path)
+
+
+def _paint_arrow_icon(path: str, direction: str) -> None:
+    """2x 极简上下移动微图标（Lucide 细线风格）。"""
+    image = QImage(32, 32, QImage.Format.Format_ARGB32)
+    image.fill(0)
+    painter = QPainter(image)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    pen = QPen(QColor("#52525B"))
+    pen.setWidthF(2.4)
+    pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+    pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+    painter.setPen(pen)
+    painter.drawLine(16, 8, 16, 24)
+    if direction == "up":
+        painter.drawLine(10, 14, 16, 8)
+        painter.drawLine(16, 8, 22, 14)
     else:
-        painter.setBrush(QColor("#FFFFFF"))
-        painter.setPen(QPen(QColor("#7A8B90"), 1.5))
-        painter.drawRoundedRect(box, 3.0, 3.0)
+        painter.drawLine(10, 18, 16, 24)
+        painter.drawLine(16, 24, 22, 18)
+    painter.end()
+    image.save(path)
+
+
+def _paint_reset_icon(path: str) -> None:
+    """2x 极简环形重置微图标（Lucide RotateCcw 风格）。"""
+    image = QImage(32, 32, QImage.Format.Format_ARGB32)
+    image.fill(0)
+    painter = QPainter(image)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    pen = QPen(QColor("#52525B"))
+    pen.setWidthF(2.4)
+    pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+    pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+    painter.setPen(pen)
+    # 顺时针缺口在左上角：从 145° 逆时针画 295° 到 80°
+    painter.drawArc(QRectF(7.0, 7.0, 18.0, 18.0), 145 * 16, -295 * 16)
+    # 左上角 L 形箭头
+    painter.drawLine(8.0, 7.0, 8.0, 13.0)
+    painter.drawLine(8.0, 13.0, 14.0, 13.0)
     painter.end()
     image.save(path)
 
@@ -535,6 +936,45 @@ def _ensure_ui_icons() -> dict[str, str]:
         "down": (os.path.join(folder, "chevron-down.png"), lambda p: _paint_chevron(p, "down")),
         "check_off": (os.path.join(folder, "check-off.png"), lambda p: _paint_checkbox(p, False)),
         "check_on": (os.path.join(folder, "check-on.png"), lambda p: _paint_checkbox(p, True)),
+        "check_off_dis": (
+            os.path.join(folder, "check-off-dis.png"),
+            lambda p: _paint_checkbox(p, False, disabled=True),
+        ),
+        "check_on_dis": (
+            os.path.join(folder, "check-on-dis.png"),
+            lambda p: _paint_checkbox(p, True, disabled=True),
+        ),
+        "toggle_off": (os.path.join(folder, "toggle-off.png"), lambda p: _paint_toggle(p, False)),
+        "toggle_on": (os.path.join(folder, "toggle-on.png"), lambda p: _paint_toggle(p, True)),
+        "toggle_off_dis": (
+            os.path.join(folder, "toggle-off-dis.png"),
+            lambda p: _paint_toggle(p, False, disabled=True),
+        ),
+        "toggle_on_dis": (
+            os.path.join(folder, "toggle-on-dis.png"),
+            lambda p: _paint_toggle(p, True, disabled=True),
+        ),
+        "brand": (os.path.join(folder, "brand-mark.png"), _paint_brand_mark),
+        "file": (os.path.join(folder, "file-icon.png"), _paint_file_icon),
+        "drop_plate": (os.path.join(folder, "drop-plate.png"), _paint_drop_plate),
+        "arrow_up": (os.path.join(folder, "arrow-up.png"), lambda p: _paint_arrow_icon(p, "up")),
+        "arrow_down": (
+            os.path.join(folder, "arrow-down.png"),
+            lambda p: _paint_arrow_icon(p, "down"),
+        ),
+        "reset": (os.path.join(folder, "reset.png"), _paint_reset_icon),
+        "dot_invalid": (
+            os.path.join(folder, "dot-invalid.png"),
+            lambda p: _paint_dot(p, "#E4E4E7", "#D4D4D8"),
+        ),
+        "dot_flagged": (
+            os.path.join(folder, "dot-flagged.png"),
+            lambda p: _paint_dot(p, "#FDE68A", "#F59E0B"),
+        ),
+        "dot_ok": (
+            os.path.join(folder, "dot-ok.png"),
+            lambda p: _paint_dot(p, "#0F766E", "#0F766E"),
+        ),
     }
     paths: dict[str, str] = {}
     for key, (path, painter) in icons.items():
@@ -549,17 +989,23 @@ def _qss_url(path: str) -> str:
 
 
 def build_stylesheet() -> str:
-    """主题样式 + 自绘箭头/勾选框。图标按绝对路径写入，打包后也能找到。"""
+    """主题样式 + 自绘控件资源。图标按绝对路径写入，打包后也能找到。"""
     icons = _ensure_ui_icons()
     up_url = _qss_url(icons["up"])
     down_url = _qss_url(icons["down"])
     off_url = _qss_url(icons["check_off"])
     on_url = _qss_url(icons["check_on"])
+    off_dis_url = _qss_url(icons["check_off_dis"])
+    on_dis_url = _qss_url(icons["check_on_dis"])
+    t_off_url = _qss_url(icons["toggle_off"])
+    t_on_url = _qss_url(icons["toggle_on"])
+    t_off_dis_url = _qss_url(icons["toggle_off_dis"])
+    t_on_dis_url = _qss_url(icons["toggle_on_dis"])
     return APP_QSS + f"""
 QComboBox::drop-down {{
     subcontrol-origin: border;
     subcontrol-position: top right;
-    width: 22px;
+    width: 24px;
     border: none;
     background: transparent;
 }}
@@ -569,12 +1015,13 @@ QComboBox::down-arrow {{
     height: 10px;
 }}
 QAbstractSpinBox::up-button, QAbstractSpinBox::down-button {{
-    width: 18px;
+    width: 20px;
     border: none;
-    background-color: #EEF3F4;
+    border-left: 1px solid #EFF0F3;
+    background-color: transparent;
 }}
 QAbstractSpinBox::up-button:hover, QAbstractSpinBox::down-button:hover {{
-    background-color: #D7EDEC;
+    background-color: #F4F5F7;
 }}
 QAbstractSpinBox::up-arrow {{
     image: url({up_url});
@@ -586,15 +1033,42 @@ QAbstractSpinBox::down-arrow {{
     width: 9px;
     height: 9px;
 }}
-QCheckBox::indicator, QListWidget::indicator, QListView::indicator {{
+QCheckBox::indicator, QListWidget::indicator, QListView::indicator,
+QTableWidget::indicator, QTableView::indicator {{
     width: 16px;
     height: 16px;
 }}
-QCheckBox::indicator:unchecked, QListWidget::indicator:unchecked, QListView::indicator:unchecked {{
+QCheckBox::indicator:unchecked, QListWidget::indicator:unchecked, QListView::indicator:unchecked,
+QTableWidget::indicator:unchecked, QTableView::indicator:unchecked {{
     image: url({off_url});
 }}
-QCheckBox::indicator:checked, QListWidget::indicator:checked, QListView::indicator:checked {{
+QCheckBox::indicator:checked, QListWidget::indicator:checked, QListView::indicator:checked,
+QTableWidget::indicator:checked, QTableView::indicator:checked {{
     image: url({on_url});
+}}
+QCheckBox::indicator:unchecked:disabled, QListWidget::indicator:unchecked:disabled, QListView::indicator:unchecked:disabled,
+QTableWidget::indicator:unchecked:disabled, QTableView::indicator:unchecked:disabled {{
+    image: url({off_dis_url});
+}}
+QCheckBox::indicator:checked:disabled, QListWidget::indicator:checked:disabled, QListView::indicator:checked:disabled,
+QTableWidget::indicator:checked:disabled, QTableView::indicator:checked:disabled {{
+    image: url({on_dis_url});
+}}
+QCheckBox#toggleSwitch::indicator {{
+    width: 36px;
+    height: 20px;
+}}
+QCheckBox#toggleSwitch::indicator:unchecked {{
+    image: url({t_off_url});
+}}
+QCheckBox#toggleSwitch::indicator:checked {{
+    image: url({t_on_url});
+}}
+QCheckBox#toggleSwitch::indicator:unchecked:disabled {{
+    image: url({t_off_dis_url});
+}}
+QCheckBox#toggleSwitch::indicator:checked:disabled {{
+    image: url({t_on_dis_url});
 }}
 """
 
@@ -607,10 +1081,18 @@ def apply_theme(app: QApplication) -> None:
     app.setStyleSheet(build_stylesheet())
 
 
-def tune_table(table: QTableWidget, *, stretch_last: bool = True) -> None:
-    """表格不套圆角：Qt 切不干净，空隙里会露出 Fusion 的黑块。"""
+def tune_table(
+    table: QTableWidget,
+    *,
+    stretch_last: bool = True,
+    show_grid: bool = False,
+) -> None:
+    """统一极简表格风格：纯白底、仅留极浅横向分隔线，突出数据本身。"""
+    table.setObjectName("matrixTable" if show_grid else "cleanTable")
     table.setAutoFillBackground(True)
+    table.setAlternatingRowColors(False)
     table.setFrameShape(QFrame.Shape.NoFrame)
+    table.setShowGrid(show_grid)
     table.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
     table.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
     table.setSizeAdjustPolicy(QAbstractScrollArea.SizeAdjustPolicy.AdjustIgnored)
@@ -619,8 +1101,9 @@ def tune_table(table: QTableWidget, *, stretch_last: bool = True) -> None:
     header = table.horizontalHeader()
     header.setAutoFillBackground(True)
     header.setHighlightSections(False)
-    header.setMinimumSectionSize(56)
+    header.setMinimumSectionSize(44)
     header.setStretchLastSection(stretch_last)
+    table.verticalHeader().setDefaultSectionSize(34)
     table.setProperty("stretchLast", stretch_last)
 
 
@@ -650,7 +1133,7 @@ class RunInfoDialog(QDialog):
     def __init__(self, info: list[tuple[str, str]], parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setWindowTitle("运行信息")
-        self.resize(600, 480)
+        self.resize(620, 480)
 
         table = QTableWidget(len(info), 2, self)
         table.setHorizontalHeaderLabels(("项目", "内容"))
@@ -671,6 +1154,8 @@ class RunInfoDialog(QDialog):
         bottom.addWidget(close_btn)
 
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(16, 16, 16, 14)
+        layout.setSpacing(12)
         layout.addWidget(table)
         layout.addLayout(bottom)
 
@@ -707,141 +1192,302 @@ class MainWindow(QMainWindow):
         self.setPalette(_light_palette())
         self.setStyleSheet(build_stylesheet())
 
+        self._icons = _ensure_ui_icons()
         self._build_ui()
         self._apply_type_roles()
         self._update_actions()
-        self.statusBar().showMessage("请选择或拖入 qPCR 下机 Excel 文件")
+        self.statusBar().setSizeGripEnabled(False)
+        self.statusBar().showMessage("")
 
     # ------------------------------------------------------------------ 界面搭建
 
-    def _make_section(
+    def _make_divider(self, parent: QWidget) -> QFrame:
+        line = QFrame(parent)
+        line.setObjectName("hDivider")
+        line.setFrameShape(QFrame.Shape.NoFrame)
+        return line
+
+    def _make_inspector_section(
         self,
         title: str,
-        parent: QWidget | None = None,
+        parent: QWidget,
         *,
-        framed: bool = True,
-        compact: bool = False,
-    ) -> tuple[QFrame, QVBoxLayout]:
-        """板块标题放在卡片内部，不再骑在边框上造成叠字。"""
-        box = QFrame(parent or self)
-        box.setObjectName("sectionCard" if framed else "sectionPlain")
-        box.setFrameShape(QFrame.Shape.NoFrame)
-        layout = QVBoxLayout(box)
-        if compact:
-            layout.setContentsMargins(12, 8, 12, 8)
-            layout.setSpacing(6)
-        else:
-            layout.setContentsMargins(18, 16, 18, 16)
-            layout.setSpacing(12)
-        heading = QLabel(title, box)
+        header_widgets: list[QWidget] | None = None,
+    ) -> QVBoxLayout:
+        """左侧检查器无框分节：极简标题 + 可选右侧胶囊或微图标按钮。"""
+        section = QVBoxLayout()
+        section.setContentsMargins(0, 0, 0, 0)
+        section.setSpacing(10)
+
+        header = QHBoxLayout()
+        header.setContentsMargins(0, 0, 0, 0)
+        header.setSpacing(4)
+        heading = QLabel(title, parent)
         heading.setObjectName("sectionTitle")
-        layout.addWidget(heading)
-        return box, layout
+        header.addWidget(heading)
+        header.addStretch(1)
+        for widget in header_widgets or ():
+            header.addWidget(widget)
+        section.addLayout(header)
+        return section
+
+    def _make_legend_item(self, icon_key: str, text: str, parent: QWidget) -> QWidget:
+        wrap = QWidget(parent)
+        row = QHBoxLayout(wrap)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(5)
+        dot = QLabel(wrap)
+        dot.setPixmap(
+            QPixmap(self._icons[icon_key]).scaled(
+                9, 9, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation
+            )
+        )
+        dot.setFixedSize(10, 10)
+        label = QLabel(text, wrap)
+        label.setObjectName("hintLabel")
+        row.addWidget(dot)
+        row.addWidget(label)
+        return wrap
 
     def _field_label(self, text: str, parent: QWidget) -> QLabel:
         label = QLabel(text, parent)
         label.setObjectName("fieldLabel")
         return label
 
+    @staticmethod
+    def _align_table_headers(
+        table: QTableWidget, alignments: tuple[Qt.AlignmentFlag, ...]
+    ) -> None:
+        """让表头与各自数据列对齐方式一致，避免文本列头飘在中间。"""
+        for col, align in enumerate(alignments):
+            item = table.horizontalHeaderItem(col)
+            if item is not None:
+                item.setTextAlignment(align | Qt.AlignmentFlag.AlignVCenter)
+
+    def _table_row_height(self) -> int:
+        metrics = QFontMetrics(_ui_font(self._font_point_size))
+        return max(34, metrics.height() + 16)
+
+    def _section_row_height(self) -> int:
+        metrics = QFontMetrics(_ui_font(self._font_point_size, QFont.Weight.DemiBold))
+        return max(36, metrics.height() + 18)
+
+    def _update_spinbox_widths(self) -> None:
+        """按当前字号动态计算数字框宽度，确保 18.0 pt / 100.0 永不裁切。"""
+        metrics = QFontMetrics(_ui_font(self._font_point_size))
+        if hasattr(self, "font_size_spin"):
+            hint_w = self.font_size_spin.sizeHint().width()
+            width = max(106, hint_w + 4, metrics.horizontalAdvance("18.0 pt") + 50)
+            self.font_size_spin.setMinimumWidth(width)
+            self.font_size_spin.setMaximumWidth(width + 16)
+        if hasattr(self, "max_cycle_spin"):
+            hint_w = self.max_cycle_spin.sizeHint().width()
+            width = max(94, hint_w + 4, metrics.horizontalAdvance("100.0") + 48)
+            self.max_cycle_spin.setMinimumWidth(width)
+
+    def _update_list_heights(self) -> None:
+        """按当前字号和基因数严格贴合内参列表高度，消除无意义空白且不半裁。"""
+        if not hasattr(self, "target_list"):
+            return
+        count = self.target_list.count()
+        if count == 0:
+            self.target_list.setVisible(False)
+            return
+        self.target_list.setVisible(True)
+        metrics = QFontMetrics(_ui_font(self._font_point_size))
+        item_h = max(29, metrics.height() + 14)
+        shown = min(5, count)
+        height = item_h * shown + 4
+        self.target_list.setFixedHeight(height)
+
+    def _sync_table_item_fonts(self) -> None:
+        """同步表格单元格中手动设置过的字体，避免缩放字号时局部停留旧字号。"""
+        body_bold = _ui_font(self._font_point_size, QFont.Weight.DemiBold)
+        body_medium = _ui_font(self._font_point_size, QFont.Weight.Medium)
+        row_h = self._table_row_height()
+        sec_h = self._section_row_height()
+
+        for table in self.findChildren(QTableWidget):
+            table.verticalHeader().setDefaultSectionSize(row_h)
+
+        if hasattr(self, "wide_view") and self.wide_view.rowCount() >= self.WIDE_HEADER_ROWS:
+            for col in range(self.wide_view.columnCount()):
+                gene_item = self.wide_view.item(0, col)
+                if gene_item is not None and gene_item.text():
+                    gene_item.setFont(body_bold)
+                group_item = self.wide_view.item(1, col)
+                if group_item is not None:
+                    group_item.setFont(body_medium)
+
+        if hasattr(self, "pairing_table"):
+            for row in range(self.pairing_table.rowCount()):
+                item = self.pairing_table.item(row, 0)
+                if item is not None and item.data(Qt.ItemDataRole.UserRole) == "section":
+                    item.setFont(body_bold)
+                    self.pairing_table.setRowHeight(row, sec_h)
+                else:
+                    self.pairing_table.setRowHeight(row, row_h)
+
+        if hasattr(self, "group_table"):
+            for row in range(self.group_table.rowCount()):
+                self.group_table.setRowHeight(row, row_h)
+                marker = self.group_table.item(row, 0)
+                if marker is not None and marker.text():
+                    marker.setFont(body_bold)
+
     def _apply_type_roles(self) -> None:
-        """按角色设字号和字重，避免所有控件同一粗细挤在一起。"""
-        base = _ui_font(self._font_point_size)
+        """严格 3 档字号体系（标题 base+1 / 正文与控件 base / 表头与微标签 base-1）。"""
+        base_pt = self._font_point_size
+        title_font = _ui_font(base_pt + 1.0, QFont.Weight.DemiBold)
+        body_font = _ui_font(base_pt, QFont.Weight.Normal)
+        body_medium = _ui_font(base_pt, QFont.Weight.Medium)
+        body_bold = _ui_font(base_pt, QFont.Weight.DemiBold)
+        caption_font = _ui_font(max(8.5, base_pt - 1.0), QFont.Weight.Normal)
+        caption_medium = _ui_font(max(8.5, base_pt - 1.0), QFont.Weight.Medium)
+
         app = QApplication.instance()
         if app is not None:
-            app.setFont(base)
-        self.setFont(base)
+            app.setFont(body_font)
+        self.setFont(body_font)
+
         roles = {
-            "sectionTitle": _ui_font(self._font_point_size + 0.5, QFont.Weight.DemiBold),
-            "hintLabel": _ui_font(max(8.0, self._font_point_size - 1.0)),
-            "fieldLabel": _ui_font(max(8.0, self._font_point_size - 0.5)),
-            "summaryLabel": _ui_font(self._font_point_size, QFont.Weight.Medium),
-            "alertBanner": _ui_font(self._font_point_size, QFont.Weight.Medium),
-            "primaryButton": _ui_font(
-                self._font_point_size + 0.5, QFont.Weight.DemiBold
-            ),
-            "helpBadge": _ui_font(self._font_point_size, QFont.Weight.DemiBold),
+            "sectionTitle": title_font,
+            "primaryButton": body_bold,
+            "primaryButtonStale": body_bold,
+            "filePill": body_medium,
+            "segTab": body_medium,
+            "alertBanner": body_medium,
+            "kpiStrip": caption_font,
+            "hintLabel": caption_font,
+            "metaBadge": caption_medium,
+            "metaBadgeMuted": caption_medium,
+            "metaPillNeutral": caption_medium,
+            "healthyStatus": caption_medium,
+            "helpBadge": caption_medium,
         }
         for widget in self.findChildren(QWidget):
-            widget.setFont(roles.get(widget.objectName(), base))
+            if isinstance(widget, QHeaderView):
+                widget.setFont(caption_medium)
+            elif widget is self.statusBar():
+                widget.setFont(caption_font)
+            elif hasattr(self, "tabs") and widget is self.tabs.tabBar():
+                widget.setFont(body_medium)
+            else:
+                widget.setFont(roles.get(widget.objectName(), body_font))
             widget.updateGeometry()
+
+        self._update_spinbox_widths()
+        self._update_list_heights()
+        self._sync_table_item_fonts()
 
     def _build_ui(self) -> None:
         central = QWidget(self)
         central.setObjectName("centralHost")
         layout = QVBoxLayout(central)
-        layout.setContentsMargins(16, 16, 16, 14)
-        layout.setSpacing(14)
-        layout.addWidget(self._build_file_bar())
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
 
-        splitter = QSplitter(Qt.Orientation.Horizontal, central)
-        splitter.addWidget(self._build_left_panel())
-        splitter.addWidget(self._build_right_panel())
-        splitter.setStretchFactor(0, 0)
-        splitter.setStretchFactor(1, 1)
-        splitter.setSizes([420, 880])
-        layout.addWidget(splitter, 1)
-        layout.addWidget(self._build_action_bar())
+        layout.addWidget(self._build_command_bar())
+
+        # 顶栏下方的纤细告警条（仅在结果作废/配对歧义/重复出局时浮现）
+        self.alert_banner = QLabel("", central)
+        self.alert_banner.setObjectName("alertBanner")
+        self.alert_banner.setWordWrap(True)
+        self.alert_banner.setVisible(False)
+        layout.addWidget(self.alert_banner)
+
+        self.splitter = QSplitter(Qt.Orientation.Horizontal, central)
+        self.splitter.setChildrenCollapsible(False)
+        left_panel = self._build_inspector_pane()
+        right_panel = self._build_canvas_pane()
+        left_panel.setMinimumWidth(308)
+        right_panel.setMinimumWidth(560)
+        self.splitter.addWidget(left_panel)
+        self.splitter.addWidget(right_panel)
+        self.splitter.setStretchFactor(0, 0)
+        self.splitter.setStretchFactor(1, 1)
+        self.splitter.setSizes([336, 984])
+        self.splitter.splitterMoved.connect(lambda *_: self._refit_tables())
+        layout.addWidget(self.splitter, 1)
 
         self.setCentralWidget(central)
 
-    def _build_file_bar(self) -> QWidget:
-        box, outer = self._make_section("数据文件")
-
-        row = QHBoxLayout()
+    def _build_command_bar(self) -> QWidget:
+        bar = QFrame(self)
+        bar.setObjectName("commandBar")
+        bar.setFrameShape(QFrame.Shape.NoFrame)
+        row = QHBoxLayout(bar)
+        row.setContentsMargins(18, 10, 18, 10)
         row.setSpacing(10)
-        self.path_edit = QLineEdit(box)
+
+        brand = QLabel(bar)
+        brand.setPixmap(
+            QPixmap(self._icons["brand"]).scaled(
+                26, 26, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation
+            )
+        )
+        brand.setFixedSize(26, 26)
+        brand.setToolTip(WINDOW_TITLE)
+        row.addWidget(brand)
+
+        # 保留 path_edit 隐藏属性兼容外部读取完整路径，界面上只呈现清爽的文件名胶囊
+        self.path_edit = QLineEdit(bar)
         self.path_edit.setReadOnly(True)
-        self.path_edit.setPlaceholderText("把下机 Excel 拖进窗口，或点右侧选择")
-        self.browse_btn = QPushButton("选择文件…", box)
+        self.path_edit.hide()
+
+        self.browse_btn = QPushButton("打开数据文件…", bar)
+        self.browse_btn.setObjectName("filePill")
+        self.browse_btn.setIcon(QIcon(self._icons["file"]))
+        self.browse_btn.setIconSize(QSize(15, 15))
+        self.browse_btn.setToolTip("选择或更换 qPCR 下机 Excel 文件（也可直接拖入窗口）")
         self.browse_btn.clicked.connect(self._on_browse)
-        self.run_info_btn = QPushButton("运行信息", box)
-        self.run_info_btn.clicked.connect(self._on_show_run_info)
-        row.addWidget(self.path_edit, 1)
         row.addWidget(self.browse_btn)
+
+        self.summary_label = QLabel("", bar)
+        self.summary_label.setObjectName("kpiStrip")
+        self.summary_label.setVisible(False)
+        row.addWidget(self.summary_label)
+
+        row.addStretch(1)
+
+        self.run_info_btn = QPushButton("运行信息", bar)
+        self.run_info_btn.setObjectName("ghostButton")
+        self.run_info_btn.clicked.connect(self._on_show_run_info)
         row.addWidget(self.run_info_btn)
-        row.addWidget(self._field_label("字体大小", box))
-        self.font_size_spin = QDoubleSpinBox(box)
+
+        divider = QFrame(bar)
+        divider.setObjectName("vDivider")
+        divider.setFixedHeight(18)
+        row.addWidget(divider)
+
+        row.addWidget(self._field_label("字号", bar))
+        self.font_size_spin = QDoubleSpinBox(bar)
         self.font_size_spin.setRange(8.0, 18.0)
         self.font_size_spin.setDecimals(1)
         self.font_size_spin.setSingleStep(0.5)
         self.font_size_spin.setValue(self._font_point_size)
         self.font_size_spin.setSuffix(" pt")
         self.font_size_spin.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.UpDownArrows)
-        self.font_size_spin.setFixedWidth(88)
-        self.font_size_spin.setToolTip("调整整个软件的字体大小。")
+        self.font_size_spin.setToolTip("调整界面全局字号")
         self.font_size_spin.valueChanged.connect(self._on_font_size_changed)
         row.addWidget(self.font_size_spin)
-        self.auto_resize_check = QCheckBox("字体变大时扩大窗口", box)
+
+        self.auto_resize_check = QCheckBox("扩窗", bar)
         self.auto_resize_check.setChecked(True)
-        self.auto_resize_check.setToolTip("字体变大后，窗口会按内容需要扩大，避免文字和控件被遮挡；不会自动缩小当前窗口。")
+        self.auto_resize_check.setToolTip(
+            "字体变大时自动按比例扩大窗口，避免文字和控件被遮挡"
+        )
         row.addWidget(self.auto_resize_check)
-        outer.addLayout(row)
-
-        self.summary_label = QLabel("等待导入数据", box)
-        self.summary_label.setObjectName("summaryLabel")
-        outer.addWidget(self.summary_label)
-
-        # 拆分歧义、方向不一致、整个生物学重复出局这类问题必须一眼看见，不能只躺在结果页底部
-        self.alert_banner = QLabel("", box)
-        self.alert_banner.setObjectName("alertBanner")
-        self.alert_banner.setWordWrap(True)
-        self.alert_banner.setVisible(False)
-        outer.addWidget(self.alert_banner)
-        return box
+        return bar
 
     def _on_font_size_changed(self, value: float) -> None:
         """更新全局字体，并在屏幕范围内按比例扩大窗口。"""
         previous = self._font_point_size
         self._font_point_size = float(value)
         self._apply_type_roles()
-        for table in self.findChildren(QTableWidget):
-            table.resizeColumnsToContents()
-            table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
-            stretch_last = table.property("stretchLast")
-            table.horizontalHeader().setStretchLastSection(
-                True if stretch_last is None else bool(stretch_last)
-            )
-        self._fit_result_tables()
+        self._refit_tables()
+        QTimer.singleShot(0, self._refit_tables)
+
         if not self.auto_resize_check.isChecked() or self._font_point_size <= previous:
             return
 
@@ -857,111 +1503,199 @@ class MainWindow(QMainWindow):
         target_height = min(max_height, max(self.height(), int(self.height() * ratio)))
         self.resize(target_width, target_height)
 
-    def _build_left_panel(self) -> QWidget:
-        """左栏三块内容偏高，套一层滚动区：窗口压矮时出滚动条，而不是互相挤到重叠。"""
-        panel = QWidget(self)
+    def resizeEvent(self, event: QResizeEvent) -> None:
+        super().resizeEvent(event)
+        QTimer.singleShot(0, self._refit_tables)
+
+    def _refit_tables(self) -> None:
+        """统一校准各表格列宽和结果表高度，避免留白失衡或滚动条压行。"""
+        self._fit_group_table_columns()
+        self._fit_well_table_columns()
+        self._fit_pairing_table_columns()
+        self._fit_summary_table_columns()
+        self._fit_result_tables()
+
+    def _build_inspector_pane(self) -> QWidget:
+        """左侧一体化无框检查器：顶部滚动参数区 + 底部固定计算主按钮。"""
+        pane = QFrame(self)
+        pane.setObjectName("inspectorPane")
+        pane.setFrameShape(QFrame.Shape.NoFrame)
+        outer = QVBoxLayout(pane)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+
+        panel = QWidget(pane)
         panel.setObjectName("leftPanel")
         layout = QVBoxLayout(panel)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(14)
-        layout.addWidget(self._build_reference_box(), 2)
-        layout.addWidget(self._build_replicate_box(), 0)
-        layout.addWidget(self._build_group_box(), 3)
+        layout.setContentsMargins(18, 18, 16, 16)
+        layout.setSpacing(16)
 
-        area = QScrollArea(self)
+        layout.addLayout(self._build_reference_section(panel))
+        layout.addWidget(self._make_divider(panel))
+        layout.addLayout(self._build_replicate_section(panel))
+        layout.addWidget(self._make_divider(panel))
+        layout.addLayout(self._build_group_section(panel), 1)
+
+        area = QScrollArea(pane)
         area.setObjectName("leftScroll")
         area.setWidget(panel)
         area.setWidgetResizable(True)
         area.setFrameShape(QFrame.Shape.NoFrame)
         area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        return area
+        outer.addWidget(area, 1)
 
-    def _build_reference_box(self) -> QWidget:
-        box, layout = self._make_section("内参基因")
+        # 底部固定锚定主操作按钮
+        footer = QFrame(pane)
+        footer.setObjectName("inspectorFooter")
+        footer.setFrameShape(QFrame.Shape.NoFrame)
+        foot_layout = QVBoxLayout(footer)
+        foot_layout.setContentsMargins(18, 14, 18, 14)
+        self.calc_btn = QPushButton("开始计算", footer)
+        self.calc_btn.setObjectName("primaryButton")
+        self.calc_btn.setMinimumHeight(40)
+        self.calc_btn.clicked.connect(self._on_calculate)
+        foot_layout.addWidget(self.calc_btn)
+        outer.addWidget(footer)
+        return pane
 
-        self.target_list = QListWidget(box)
-        self.target_list.setObjectName("insetList")
+    def _build_reference_section(self, parent: QWidget) -> QVBoxLayout:
+        self.reference_hint = QLabel("未导入", parent)
+        self.reference_hint.setObjectName("metaPillNeutral")
+        self.reference_hint.setToolTip("勾选 1 个管家基因，多选时自动按几何平均计算")
+        layout = self._make_inspector_section(
+            "内参", parent, header_widgets=[self.reference_hint]
+        )
+
+        self.target_list = QListWidget(parent)
+        self.target_list.setObjectName("inspectorList")
         self.target_list.setFrameShape(QFrame.Shape.NoFrame)
-        self.target_list.setAutoFillBackground(True)
         self.target_list.itemChanged.connect(self._on_reference_changed)
-        # 基因通常只有几个，别让这个列表把左栏的高度都占了
-        self.target_list.setMinimumHeight(96)
-        self.target_list.setMaximumHeight(150)
-        layout.addWidget(self.target_list, 1)
+        layout.addWidget(self.target_list)
+        return layout
 
-        self.reference_hint = QLabel("通常勾一个管家基因；多个时按几何平均", box)
-        self.reference_hint.setObjectName("hintLabel")
-        self.reference_hint.setWordWrap(True)
-        layout.addWidget(self.reference_hint)
-        return box
+    def _build_replicate_section(self, parent: QWidget) -> QVBoxLayout:
+        help_badge = QLabel("?", parent)
+        help_badge.setObjectName("helpBadge")
+        help_badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        help_badge.setToolTip(SPLIT_TOOLTIP)
+        layout = self._make_inspector_section("复孔", parent, header_widgets=[help_badge])
 
-    def _build_replicate_box(self) -> QWidget:
-        box, layout = self._make_section("生物学重复")
+        form = QGridLayout()
+        form.setContentsMargins(0, 0, 0, 0)
+        form.setHorizontalSpacing(10)
+        form.setVerticalSpacing(10)
+        form.setColumnStretch(0, 0)
+        form.setColumnStretch(1, 1)
 
-        top = QHBoxLayout()
-        top.setSpacing(8)
-        self.split_check = QCheckBox("同名样本的复孔视为生物学重复（推荐）", box)
+        split_lbl = self._field_label("生物学重复", parent)
+        split_lbl.setToolTip(SPLIT_TOOLTIP)
+        self.split_check = QCheckBox("", parent)
+        self.split_check.setObjectName("toggleSwitch")
         self.split_check.setChecked(True)
         self.split_check.setToolTip(SPLIT_TOOLTIP)
         self.split_check.toggled.connect(self._on_split_toggled)
-        help_badge = QLabel("?", box)
-        help_badge.setObjectName("helpBadge")
-        help_badge.setToolTip(SPLIT_TOOLTIP)
-        top.addWidget(self.split_check)
-        top.addWidget(help_badge)
-        top.addStretch(1)
-        layout.addLayout(top)
+        split_wrap = QHBoxLayout()
+        split_wrap.setContentsMargins(0, 0, 0, 0)
+        split_wrap.addStretch(1)
+        split_wrap.addWidget(self.split_check)
+        form.addWidget(split_lbl, 0, 0)
+        form.addLayout(split_wrap, 0, 1)
 
-        direction_label = self._field_label("孔位排列方向", box)
+        direction_label = self._field_label("排列方向", parent)
         direction_label.setToolTip(DIRECTION_TOOLTIP)
-        self.direction_combo = QComboBox(box)
+        self.direction_combo = QComboBox(parent)
         self.direction_combo.addItems([label for label, _ in FILL_DIRECTION_OPTIONS])
         self.direction_combo.setToolTip(DIRECTION_TOOLTIP)
         self.direction_combo.currentIndexChanged.connect(self._on_direction_changed)
-        layout.addWidget(direction_label)
-        layout.addWidget(self.direction_combo)
+        form.addWidget(direction_label, 1, 0)
+        form.addWidget(self.direction_combo, 1, 1)
 
-        layout.addWidget(self._field_label("未检出孔", box))
-        self.undetected_combo = QComboBox(box)
-        self.undetected_combo.addItem("按最大循环数参与", "max_cycle")
-        self.undetected_combo.addItem("剔除，不参与统计", "exclude")
-        self.undetected_combo.setToolTip("Cq 为空、NA 或 Undetermined 的孔仍保留 Target/Sample/孔位信息；默认按最大循环数参与计算。")
+        form.addWidget(self._field_label("未检出孔", parent), 2, 0)
+        self.undetected_combo = QComboBox(parent)
+        self.undetected_combo.addItem("按最大循环数", "max_cycle")
+        self.undetected_combo.addItem("剔除不参与", "exclude")
+        self.undetected_combo.setToolTip(
+            "Cq 为空、NA 或 Undetermined 的孔默认按最大循环数参与，也可设为剔除。"
+        )
         self.undetected_combo.currentIndexChanged.connect(self._on_undetected_policy_changed)
-        layout.addWidget(self.undetected_combo)
+        form.addWidget(self.undetected_combo, 2, 1)
 
-        cycle_row = QHBoxLayout()
-        cycle_row.setSpacing(10)
-        cycle_row.addWidget(self._field_label("最大循环数", box))
-        self.max_cycle_spin = QDoubleSpinBox(box)
+        form.addWidget(self._field_label("最大循环", parent), 3, 0)
+        self.max_cycle_spin = QDoubleSpinBox(parent)
         self.max_cycle_spin.setRange(1.0, 100.0)
         self.max_cycle_spin.setDecimals(1)
         self.max_cycle_spin.setValue(40.0)
         self.max_cycle_spin.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.UpDownArrows)
-        self.max_cycle_spin.setMinimumWidth(88)
-        self.max_cycle_spin.setToolTip("protocol 的最大循环数，可编辑。")
+        self.max_cycle_spin.setToolTip("实验 protocol 的最大循环数，可编辑")
         self.max_cycle_spin.valueChanged.connect(self._on_max_cycle_changed)
-        cycle_row.addWidget(self.max_cycle_spin)
-        cycle_row.addStretch(1)
-        layout.addLayout(cycle_row)
+        form.addWidget(self.max_cycle_spin, 3, 1)
+        layout.addLayout(form)
 
-        self.split_hint = QLabel("导入文件后这里会显示拆分结果", box)
+        self.split_hint = QLabel("", parent)
         self.split_hint.setObjectName("hintLabel")
         self.split_hint.setWordWrap(True)
+        self.split_hint.setVisible(False)
         layout.addWidget(self.split_hint)
-        return box
+        return layout
 
-    def _build_group_box(self) -> QWidget:
-        box, layout = self._make_section("实验分组")
+    def _build_group_section(self, parent: QWidget) -> QVBoxLayout:
+        self.move_up_btn = QPushButton("", parent)
+        self.move_up_btn.setObjectName("iconButton")
+        self.move_up_btn.setIcon(QIcon(self._icons["arrow_up"]))
+        self.move_up_btn.setIconSize(QSize(14, 14))
+        self.move_up_btn.setToolTip("上移选中分组（顺序即导出列序）")
+        self.move_up_btn.clicked.connect(lambda: self._move_selected_group(-1))
 
-        self.merge_check = QCheckBox("合并样本名末尾的编号（如 LPS-1/LPS-2 归为 LPS）", box)
+        self.move_down_btn = QPushButton("", parent)
+        self.move_down_btn.setObjectName("iconButton")
+        self.move_down_btn.setIcon(QIcon(self._icons["arrow_down"]))
+        self.move_down_btn.setIconSize(QSize(14, 14))
+        self.move_down_btn.setToolTip("下移选中分组（顺序即导出列序）")
+        self.move_down_btn.clicked.connect(lambda: self._move_selected_group(1))
+
+        self.regroup_btn = QPushButton("", parent)
+        self.regroup_btn.setObjectName("iconButton")
+        self.regroup_btn.setIcon(QIcon(self._icons["reset"]))
+        self.regroup_btn.setIconSize(QSize(14, 14))
+        self.regroup_btn.setToolTip("重新识别实验分组")
+        self.regroup_btn.clicked.connect(self._rebuild_groups)
+
+        layout = self._make_inspector_section(
+            "分组",
+            parent,
+            header_widgets=[self.move_up_btn, self.move_down_btn, self.regroup_btn],
+        )
+
+        merge_row = QHBoxLayout()
+        merge_row.setContentsMargins(0, 0, 0, 0)
+        merge_lbl = self._field_label("合并末尾编号", parent)
+        merge_lbl.setToolTip(MERGE_TOOLTIP)
+        self.merge_check = QCheckBox("", parent)
+        self.merge_check.setObjectName("toggleSwitch")
         self.merge_check.setToolTip(MERGE_TOOLTIP)
         self.merge_check.toggled.connect(self._on_merge_toggled)
-        layout.addWidget(self.merge_check)
+        merge_row.addWidget(merge_lbl)
+        merge_row.addStretch(1)
+        merge_row.addWidget(self.merge_check)
+        layout.addLayout(merge_row)
 
-        self.group_table = QTableWidget(0, len(GROUP_COLUMNS), box)
-        self.group_table.setHorizontalHeaderLabels(GROUP_COLUMNS)
+        table_shell = QFrame(parent)
+        table_shell.setObjectName("tableShell")
+        shell_layout = QVBoxLayout(table_shell)
+        shell_layout.setContentsMargins(1, 1, 1, 1)
+        shell_layout.setSpacing(0)
+
+        self.group_table = QTableWidget(0, len(GROUP_COLUMNS), table_shell)
+        self.group_table.setHorizontalHeaderLabels(("对照", "组名", "样本"))
+        self._align_table_headers(
+            self.group_table,
+            (
+                Qt.AlignmentFlag.AlignCenter,
+                Qt.AlignmentFlag.AlignLeft,
+                Qt.AlignmentFlag.AlignLeft,
+            ),
+        )
         self.group_table.verticalHeader().setVisible(False)
-        self.group_table.setAlternatingRowColors(True)
         self.group_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.group_table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.group_table.setEditTriggers(QAbstractItemView.EditTrigger.EditKeyPressed)
@@ -970,56 +1704,167 @@ class MainWindow(QMainWindow):
         header = self.group_table.horizontalHeader()
         for index in range(self.group_table.columnCount()):
             header.setSectionResizeMode(index, QHeaderView.ResizeMode.Interactive)
-        self.group_table.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         tune_table(self.group_table)
-        self.group_table.setColumnWidth(0, 64)
-        self.group_table.setColumnWidth(1, 128)
-        # 左栏多了「生物学重复」一块，给分组表兜个底，别被挤成两行
-        self.group_table.setMinimumHeight(150)
-        layout.addWidget(self.group_table, 1)
+        self.group_table.setMinimumHeight(140)
+        shell_layout.addWidget(self.group_table)
+        layout.addWidget(table_shell, 1)
 
-        buttons = QHBoxLayout()
-        self.move_up_btn = QPushButton("上移", box)
-        self.move_up_btn.clicked.connect(lambda: self._move_selected_group(-1))
-        self.move_down_btn = QPushButton("下移", box)
-        self.move_down_btn.clicked.connect(lambda: self._move_selected_group(1))
-        self.regroup_btn = QPushButton("重新识别", box)
-        self.regroup_btn.clicked.connect(self._rebuild_groups)
-        buttons.addWidget(self.move_up_btn)
-        buttons.addWidget(self.move_down_btn)
-        buttons.addWidget(self.regroup_btn)
-        buttons.addStretch(1)
-        layout.addLayout(buttons)
-
-        hint = QLabel("顺序即导出列序；双击行设对照，组名可改", box)
+        hint = QLabel("双击设对照 · F2 改组名", parent)
         hint.setObjectName("hintLabel")
-        hint.setWordWrap(True)
         layout.addWidget(hint)
-        return box
+        return layout
 
-    def _build_right_panel(self) -> QWidget:
-        self.tabs = QTabWidget(self)
+    def _build_canvas_pane(self) -> QWidget:
+        pane = QFrame(self)
+        pane.setObjectName("canvasPane")
+        pane.setFrameShape(QFrame.Shape.NoFrame)
+        layout = QVBoxLayout(pane)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+
+        # ---- 独立画布顶栏：左侧苹果风胶囊分段控件 + 右侧导出动作组（完全垂直居中不裁切） ----
+        header = QFrame(pane)
+        header.setObjectName("canvasHeader")
+        header.setFrameShape(QFrame.Shape.NoFrame)
+        h_row = QHBoxLayout(header)
+        h_row.setContentsMargins(24, 10, 24, 10)
+        h_row.setSpacing(12)
+
+        track = QFrame(header)
+        track.setObjectName("segmentedTrack")
+        track.setFrameShape(QFrame.Shape.NoFrame)
+        t_row = QHBoxLayout(track)
+        t_row.setContentsMargins(3, 3, 3, 3)
+        t_row.setSpacing(2)
+
+        self._tab_button_group = QButtonGroup(self)
+        self._tab_button_group.setExclusive(True)
+        self._tab_buttons: list[QPushButton] = []
+        for idx, title in enumerate(("孔位数据", "配对预览", "分析结果")):
+            btn = QPushButton(title, track)
+            btn.setObjectName("segTab")
+            btn.setCheckable(True)
+            btn.setChecked(idx == 0)
+            btn.clicked.connect(lambda _checked, i=idx: self.tabs.setCurrentIndex(i))
+            self._tab_button_group.addButton(btn, idx)
+            self._tab_buttons.append(btn)
+            t_row.addWidget(btn)
+        h_row.addWidget(track)
+        h_row.addStretch(1)
+
+        self.copy_all_btn = QPushButton("复制宽表", header)
+        self.copy_all_btn.setObjectName("subtleButton")
+        self.copy_all_btn.setToolTip("复制含基因与分组表头的宽表，可直接粘贴进 GraphPad Prism")
+        self.copy_all_btn.clicked.connect(lambda: self._guard(lambda: self.copy_to_clipboard(True)))
+
+        self.copy_values_btn = QPushButton("仅数值", header)
+        self.copy_values_btn.setObjectName("ghostButton")
+        self.copy_values_btn.setToolTip("仅复制宽表 RQ 数值（不含表头）")
+        self.copy_values_btn.clicked.connect(lambda: self._guard(lambda: self.copy_to_clipboard(False)))
+
+        self.export_btn = QPushButton("导出 Excel", header)
+        self.export_btn.setToolTip("导出包含宽表、分组汇总与 QC 明细的 Excel 文件")
+        self.export_btn.clicked.connect(self._on_export)
+
+        h_row.addWidget(self.copy_all_btn)
+        h_row.addWidget(self.copy_values_btn)
+        h_row.addWidget(self.export_btn)
+        layout.addWidget(header)
+
+        self.tabs = QTabWidget(pane)
+        self.tabs.setObjectName("studioTabs")
+        self.tabs.setDocumentMode(True)
+        self.tabs.tabBar().hide()
         self.tabs.addTab(self._build_well_tab(), "孔位数据")
         self.tabs.addTab(self._build_pairing_tab(), "配对预览")
         self._result_page = self._build_result_tab()
         self.tabs.addTab(self._result_page, "分析结果")
-        return self.tabs
+        self.tabs.currentChanged.connect(self._on_tab_changed)
+        layout.addWidget(self.tabs, 1)
+        return pane
+
+    def _on_tab_changed(self, index: int) -> None:
+        if 0 <= index < len(self._tab_buttons):
+            self._tab_buttons[index].setChecked(True)
+        QTimer.singleShot(0, self._refit_tables)
+
+    def _build_empty_drop_state(self, parent: QWidget) -> QWidget:
+        """未导入数据时的极简引导页，替代空荡荡的 8 列表格。"""
+        host = QWidget(parent)
+        host.setObjectName("emptyHost")
+        outer = QVBoxLayout(host)
+        outer.setAlignment(Qt.AlignmentFlag.AlignCenter)
+
+        card = QFrame(host)
+        card.setObjectName("dropZone")
+        card.setFixedSize(400, 240)
+        box = QVBoxLayout(card)
+        box.setContentsMargins(32, 32, 32, 32)
+        box.setSpacing(10)
+        box.setAlignment(Qt.AlignmentFlag.AlignCenter)
+
+        art = QLabel(card)
+        art.setPixmap(
+            QPixmap(self._icons["drop_plate"]).scaled(
+                64, 48, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation
+            )
+        )
+        art.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        box.addWidget(art)
+        box.addSpacing(4)
+
+        title = QLabel("拖入 qPCR 下机文件", card)
+        title.setObjectName("sectionTitle")
+        title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        box.addWidget(title)
+
+        sub = QLabel(".xlsx / .xls", card)
+        sub.setObjectName("hintLabel")
+        sub.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        box.addWidget(sub)
+        box.addSpacing(6)
+
+        pick_btn = QPushButton("选择文件", card)
+        pick_btn.setObjectName("primaryButton")
+        pick_btn.clicked.connect(self._on_browse)
+        btn_row = QHBoxLayout()
+        btn_row.addStretch(1)
+        btn_row.addWidget(pick_btn)
+        btn_row.addStretch(1)
+        box.addLayout(btn_row)
+
+        outer.addWidget(card)
+        return host
+
+    def _build_simple_empty_state(self, message: str, parent: QWidget) -> QWidget:
+        host = QWidget(parent)
+        host.setObjectName("emptyHost")
+        layout = QVBoxLayout(host)
+        layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        label = QLabel(message, host)
+        label.setObjectName("hintLabel")
+        label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        layout.addWidget(label)
+        return host
 
     def _build_pairing_tab(self) -> QWidget:
-        """配对预览：用户核对「哪几个孔属于同一个生物学重复」的唯一手段。"""
-        page = QWidget(self)
+        """配对预览：干净呈现各样本的生物学重复孔位配对。"""
+        self._pairing_stack = QStackedWidget(self)
+        self._pairing_stack.addWidget(
+            self._build_simple_empty_state("导入数据后查看孔位配对", self._pairing_stack)
+        )
+
+        page = QWidget(self._pairing_stack)
         page.setObjectName("tabPage")
         layout = QVBoxLayout(page)
-        layout.setContentsMargins(14, 14, 14, 14)
+        layout.setContentsMargins(24, 18, 24, 18)
         layout.setSpacing(12)
 
-        top = QLabel(
-            "同一行的孔必须来自同一个生物学重复。对不上就改左侧排列方向。",
-            page,
-        )
-        top.setObjectName("hintLabel")
-        top.setWordWrap(True)
-        layout.addWidget(top)
+        self.pairing_hint = QLabel("", page)
+        self.pairing_hint.setObjectName("alertBanner")
+        self.pairing_hint.setWordWrap(True)
+        self.pairing_hint.setVisible(False)
+        layout.addWidget(self.pairing_hint)
 
         self.pairing_table = QTableWidget(0, 1, page)
         self.pairing_table.setHorizontalHeaderLabels(("重复",))
@@ -1030,169 +1875,205 @@ class MainWindow(QMainWindow):
         )
         pairing_header = self.pairing_table.horizontalHeader()
         pairing_header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
-        self.pairing_table.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
-        tune_table(self.pairing_table)
+        tune_table(self.pairing_table, stretch_last=False)
         layout.addWidget(self.pairing_table, 1)
 
-        self.pairing_hint = QLabel("导入文件后这里会显示每个生物学重复的孔位配对", page)
-        self.pairing_hint.setObjectName("hintLabel")
-        self.pairing_hint.setWordWrap(True)
-        layout.addWidget(self.pairing_hint)
-        return page
+        self._pairing_stack.addWidget(page)
+        return self._pairing_stack
 
     def _build_well_tab(self) -> QWidget:
-        page = QWidget(self)
+        self._well_stack = QStackedWidget(self)
+        self._well_stack.addWidget(self._build_empty_drop_state(self._well_stack))
+
+        page = QWidget(self._well_stack)
         page.setObjectName("tabPage")
         layout = QVBoxLayout(page)
-        layout.setContentsMargins(14, 14, 14, 14)
+        layout.setContentsMargins(24, 16, 24, 16)
         layout.setSpacing(12)
 
         toolbar = QHBoxLayout()
-        toolbar.setSpacing(8)
+        toolbar.setSpacing(6)
         self.check_all_btn = QPushButton("全选", page)
+        self.check_all_btn.setObjectName("ghostButton")
         self.check_all_btn.clicked.connect(lambda: self._set_all_included(True))
         self.check_none_btn = QPushButton("全不选", page)
+        self.check_none_btn.setObjectName("ghostButton")
         self.check_none_btn.clicked.connect(lambda: self._set_all_included(False))
-        self.check_valid_btn = QPushButton("只保留有效孔", page)
+        self.check_valid_btn = QPushButton("仅有效孔", page)
+        self.check_valid_btn.setObjectName("ghostButton")
         self.check_valid_btn.clicked.connect(self._keep_valid_only)
+
         self.sort_combo = QComboBox(page)
         self.sort_combo.addItems(("按孔位排序", "按基因排序"))
         self.sort_combo.currentIndexChanged.connect(lambda _: self._populate_well_table())
+
         toolbar.addWidget(self.check_all_btn)
         toolbar.addWidget(self.check_none_btn)
         toolbar.addWidget(self.check_valid_btn)
         toolbar.addStretch(1)
-        toolbar.addWidget(self._field_label("排序", page))
+        toolbar.addWidget(self._make_legend_item("dot_invalid", "无效", page))
+        toolbar.addSpacing(8)
+        toolbar.addWidget(self._make_legend_item("dot_flagged", "离散偏高", page))
+        toolbar.addSpacing(12)
         toolbar.addWidget(self.sort_combo)
         layout.addLayout(toolbar)
 
         self.well_table = QTableWidget(0, len(WELL_COLUMNS), page)
         self.well_table.setHorizontalHeaderLabels(WELL_COLUMNS)
+        self._align_table_headers(
+            self.well_table,
+            (
+                Qt.AlignmentFlag.AlignLeft,
+                Qt.AlignmentFlag.AlignCenter,
+                Qt.AlignmentFlag.AlignLeft,
+                Qt.AlignmentFlag.AlignLeft,
+                Qt.AlignmentFlag.AlignCenter,
+                Qt.AlignmentFlag.AlignLeft,
+                Qt.AlignmentFlag.AlignCenter,
+                Qt.AlignmentFlag.AlignLeft,
+            ),
+        )
         self.well_table.verticalHeader().setVisible(False)
-        self.well_table.setAlternatingRowColors(True)
         self.well_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.well_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.well_table.itemChanged.connect(self._on_well_item_changed)
         header = self.well_table.horizontalHeader()
         header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
-        self.well_table.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         tune_table(self.well_table)
         layout.addWidget(self.well_table, 1)
 
-        hint = QLabel(
-            "取消勾选即剔除该孔。灰行无效，黄行离散度偏高。",
-            page,
-        )
-        hint.setObjectName("hintLabel")
-        hint.setWordWrap(True)
-        layout.addWidget(hint)
-        return page
+        self._well_stack.addWidget(page)
+        return self._well_stack
 
     def _build_result_tab(self) -> QWidget:
-        page = QWidget(self)
+        self._result_stack = QStackedWidget(self)
+        self._result_stack.addWidget(
+            self._build_simple_empty_state("点击左下角「开始计算」生成结果", self._result_stack)
+        )
+
+        page = QWidget(self._result_stack)
         page.setObjectName("tabPage")
         layout = QVBoxLayout(page)
-        layout.setContentsMargins(14, 14, 14, 14)
-        layout.setSpacing(16)
+        layout.setContentsMargins(24, 20, 26, 24)
+        layout.setSpacing(26)
 
-        wide_box, wide_layout = self._make_section(
-            "宽表预览（可直接粘贴进 GraphPad Prism）",
-            page,
-            framed=False,
-            compact=True,
-        )
-        self.wide_hint = QLabel(
-            "第 1 行基因、第 2 行分组，以下每行一个复孔 RQ；青列为对照。列多时可左右滑动。",
-            wide_box,
-        )
+        # ---- 宽表预览 ----
+        wide_sec = QVBoxLayout()
+        wide_sec.setSpacing(10)
+        wide_hdr = QHBoxLayout()
+        wide_hdr.setSpacing(8)
+        wide_title = QLabel("宽表预览", page)
+        wide_title.setObjectName("sectionTitle")
+        prism_badge = QLabel("Prism", page)
+        prism_badge.setObjectName("metaPillNeutral")
+        prism_badge.setToolTip("可直接复制粘贴进 GraphPad Prism Grouped 表格")
+        self.wide_hint = QLabel("", page)
         self.wide_hint.setObjectName("hintLabel")
-        self.wide_hint.setWordWrap(True)
-        wide_layout.addWidget(self.wide_hint)
-        self.wide_view = QTableWidget(0, 0, wide_box)
+        wide_hdr.addWidget(wide_title)
+        wide_hdr.addWidget(prism_badge)
+        wide_hdr.addStretch(1)
+        wide_hdr.addWidget(self.wide_hint)
+        wide_sec.addLayout(wide_hdr)
+
+        self.wide_view = QTableWidget(0, 0, page)
         self.wide_view.horizontalHeader().setVisible(False)
         self.wide_view.verticalHeader().setVisible(False)
         self.wide_view.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.wide_view.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
         self.wide_view.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.wide_view.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.wide_view.setMinimumHeight(80)
+        self.wide_view.setMinimumHeight(84)
         self.wide_view.setSizePolicy(
             QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed
         )
-        tune_table(self.wide_view, stretch_last=False)
-        wide_layout.addWidget(self.wide_view)
-        layout.addWidget(wide_box)
+        tune_table(self.wide_view, stretch_last=False, show_grid=True)
+        wide_sec.addWidget(self.wide_view)
+        layout.addLayout(wide_sec)
 
-        summary_box, summary_layout = self._make_section(
-            "分组汇总", page, framed=False, compact=True
-        )
-        self.summary_table = QTableWidget(0, len(SUMMARY_COLUMNS), summary_box)
+        # ---- 分组汇总 ----
+        sum_sec = QVBoxLayout()
+        sum_sec.setSpacing(10)
+        sum_title = QLabel("分组汇总", page)
+        sum_title.setObjectName("sectionTitle")
+        sum_sec.addWidget(sum_title)
+
+        self.summary_table = QTableWidget(0, len(SUMMARY_COLUMNS), page)
         self.summary_table.setHorizontalHeaderLabels(SUMMARY_COLUMNS)
+        self._align_table_headers(
+            self.summary_table,
+            (
+                Qt.AlignmentFlag.AlignLeft,
+                Qt.AlignmentFlag.AlignLeft,
+                Qt.AlignmentFlag.AlignCenter,
+                Qt.AlignmentFlag.AlignCenter,
+                Qt.AlignmentFlag.AlignCenter,
+            ),
+        )
         self.summary_table.verticalHeader().setVisible(False)
-        self.summary_table.setAlternatingRowColors(True)
         self.summary_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         summary_header = self.summary_table.horizontalHeader()
         summary_header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
         self.summary_table.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.summary_table.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.summary_table.setMinimumHeight(80)
+        self.summary_table.setMinimumHeight(84)
         self.summary_table.setSizePolicy(
             QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed
         )
-        tune_table(self.summary_table)
-        summary_layout.addWidget(self.summary_table)
-        layout.addWidget(summary_box)
+        tune_table(self.summary_table, stretch_last=False)
+        sum_sec.addWidget(self.summary_table)
+        layout.addLayout(sum_sec)
 
-        warning_box, warning_layout = self._make_section(
-            "警告与提示", page, framed=False, compact=True
+        # ---- 异常提示（无异常时仅显一行极简绿点状态，有异常时展开琥珀色提示框） ----
+        self._healthy_row = QWidget(page)
+        h_layout = QHBoxLayout(self._healthy_row)
+        h_layout.setContentsMargins(0, 0, 0, 0)
+        h_layout.setSpacing(6)
+        ok_dot = QLabel(self._healthy_row)
+        ok_dot.setPixmap(
+            QPixmap(self._icons["dot_ok"]).scaled(
+                8, 8, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation
+            )
         )
-        self.warning_view = QTextEdit(warning_box)
+        ok_dot.setFixedSize(9, 9)
+        ok_txt = QLabel("无异常", self._healthy_row)
+        ok_txt.setObjectName("healthyStatus")
+        h_layout.addWidget(ok_dot)
+        h_layout.addWidget(ok_txt)
+        h_layout.addStretch(1)
+        layout.addWidget(self._healthy_row)
+
+        self._warning_box = QWidget(page)
+        warn_layout = QVBoxLayout(self._warning_box)
+        warn_layout.setContentsMargins(0, 0, 0, 0)
+        warn_layout.setSpacing(8)
+        warn_title = QLabel("异常提示", self._warning_box)
+        warn_title.setObjectName("sectionTitle")
+        warn_layout.addWidget(warn_title)
+        self.warning_view = QTextEdit(self._warning_box)
+        self.warning_view.setObjectName("warningView")
         self.warning_view.setReadOnly(True)
         self.warning_view.setFrameShape(QFrame.Shape.NoFrame)
         self.warning_view.setAutoFillBackground(True)
         self.warning_view.viewport().setAutoFillBackground(True)
-        self.warning_view.setMinimumHeight(56)
-        self.warning_view.setMaximumHeight(96)
+        self.warning_view.setMinimumHeight(54)
+        self.warning_view.setMaximumHeight(120)
         self.warning_view.setSizePolicy(
             QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum
         )
-        warning_layout.addWidget(self.warning_view)
-        layout.addWidget(warning_box)
+        warn_layout.addWidget(self.warning_view)
+        layout.addWidget(self._warning_box)
         layout.addStretch(1)
 
-        area = QScrollArea(self)
+        area = QScrollArea(self._result_stack)
         area.setObjectName("resultScroll")
         area.setWidget(page)
         area.setWidgetResizable(True)
         area.setFrameShape(QFrame.Shape.NoFrame)
         area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         area.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self._result_stack.addWidget(area)
         self._show_warnings()
-        return area
-
-    def _build_action_bar(self) -> QWidget:
-        bar = QWidget(self)
-        bar.setObjectName("actionBar")
-        layout = QHBoxLayout(bar)
-        layout.setContentsMargins(0, 4, 0, 0)
-        layout.setSpacing(10)
-
-        self.calc_btn = QPushButton("开始计算", bar)
-        self.calc_btn.setObjectName("primaryButton")
-        self.calc_btn.clicked.connect(self._on_calculate)
-        layout.addWidget(self.calc_btn)
-        layout.addStretch(1)
-
-        self.copy_all_btn = QPushButton("复制到剪贴板（含表头）", bar)
-        self.copy_all_btn.clicked.connect(lambda: self._guard(lambda: self.copy_to_clipboard(True)))
-        self.copy_values_btn = QPushButton("仅复制数值", bar)
-        self.copy_values_btn.clicked.connect(lambda: self._guard(lambda: self.copy_to_clipboard(False)))
-        self.export_btn = QPushButton("导出 Excel…", bar)
-        self.export_btn.clicked.connect(self._on_export)
-        layout.addWidget(self.copy_all_btn)
-        layout.addWidget(self.copy_values_btn)
-        layout.addWidget(self.export_btn)
-        return bar
+        return self._result_stack
 
     # ------------------------------------------------------------------ 公开动作
 
@@ -1206,12 +2087,18 @@ class MainWindow(QMainWindow):
         self._result_report = None
         self._qc_flags = {}
 
-        self.path_edit.setText(os.path.abspath(path))
-        self.summary_label.setText(
-            f"已识别 {len(plate.targets)} 个基因、{len(plate.samples)} 个样本、"
-            f"{len(plate.wells) - len(plate.invalid_wells)} 个有效孔"
-            f"（{len(plate.invalid_wells)} 个无效）"
-        )
+        abs_path = os.path.abspath(path)
+        self.path_edit.setText(abs_path)
+        self.browse_btn.setText(os.path.basename(abs_path))
+        self.browse_btn.setToolTip(f"{abs_path}\n点击更换数据文件")
+
+        valid_count = len(plate.wells) - len(plate.invalid_wells)
+        kpi = f"{len(plate.targets)} 基因  ·  {len(plate.samples)} 样本  ·  {valid_count} 有效孔"
+        if plate.invalid_wells:
+            kpi += f"  ·  {len(plate.invalid_wells)} 无效"
+        self.summary_label.setText(kpi)
+        self.summary_label.setVisible(True)
+
         self._populate_target_list()
         self._apply_replicate_split()
         self._rebuild_groups()
@@ -1220,10 +2107,12 @@ class MainWindow(QMainWindow):
         self._clear_results()
         self._update_alerts()
         self._update_actions()
+        self._well_stack.setCurrentIndex(1)
+        self._pairing_stack.setCurrentIndex(1)
         self.tabs.setCurrentIndex(0)
-        self.statusBar().showMessage(
-            f"已加载「{os.path.basename(path)}」，请确认内参与对照组后点「开始计算」", 8000
-        )
+        self._update_list_heights()
+        QTimer.singleShot(0, self._refit_tables)
+        self.statusBar().showMessage(f"已加载 {os.path.basename(path)}", 5000)
         return plate
 
     def run_analysis(self) -> AnalysisResult:
@@ -1255,11 +2144,12 @@ class MainWindow(QMainWindow):
         self._show_warnings()
         self._update_alerts()
         self._update_actions()
+        self._result_stack.setCurrentIndex(1)
         self.tabs.setCurrentIndex(self.tabs.indexOf(self._result_page))
+        QTimer.singleShot(0, self._refit_tables)
         self.statusBar().showMessage(
-            f"计算完成：{len(result.targets)} 个基因 × {len(result.groups)} 个分组，"
-            f"对照组「{result.control_group}」",
-            8000,
+            f"计算完成 · {len(result.targets)} 基因 × {len(result.groups)} 分组（对照 {result.control_group}）",
+            6000,
         )
         return result
 
@@ -1374,6 +2264,7 @@ class MainWindow(QMainWindow):
         self._undetected_mode = self._undetected_policy()
 
     def _on_undetected_policy_changed(self, _index: int) -> None:
+        self._update_actions()
         if self.plate is None:
             return
         self._apply_undetected_policy()
@@ -1425,28 +2316,28 @@ class MainWindow(QMainWindow):
             self._refresh_replicates()
 
     def _update_split_hint(self) -> None:
-        """把当前的拆分口径用一句话说清楚，逐样本的明细放进 tooltip，别把左栏撑高。"""
+        """仅展示极简数字摘要，详细拆分放进悬停提示。"""
         detail = ""
         if self.plate is None:
-            text = "导入文件后这里会显示拆分结果"
-        elif not self.split_check.isChecked():
-            text = "当前按技术复孔处理：同名复孔的内参先取平均"
+            self.split_hint.setVisible(False)
+            self.split_hint.clear()
+            return
+        if not self.split_check.isChecked():
+            text = "按技术复孔取均值"
         elif self.split_report is None or not self.split_report.enabled:
-            text = "没有可拆的同名复孔，当前与技术复孔模式等价"
+            text = "无同名复孔可拆"
         else:
             report = self.split_report
             total = sum(report.replicate_counts[n] for n in report.split_samples)
-            text = (
-                f"已把 {len(report.split_samples)} 个样本拆成 {total} 个生物学重复；"
-                "请到「配对预览」核对"
-            )
+            text = f"{len(report.split_samples)} 样本 → {total} 重复"
             if report.skipped:
-                text += f"（另有 {len(report.skipped)} 个样本孔数不一致未拆分）"
+                text += f"（{len(report.skipped)} 个未拆）"
             detail = "、".join(
                 f"{name}×{report.replicate_counts[name]}" for name in report.split_samples
             )
         self.split_hint.setText(text)
         self.split_hint.setToolTip(detail)
+        self.split_hint.setVisible(True)
 
     def _populate_pairing_table(self) -> None:
         """每个原始样本一个小节：标题行写样本名与方向，下面每行是一个生物学重复。"""
@@ -1466,18 +2357,22 @@ class MainWindow(QMainWindow):
         table.setHorizontalHeaderLabels(columns)
         table.setRowCount(sum(1 + len(p.rows) for p in self.previews))
 
-        bold = QFont(self.font())
-        bold.setBold(True)
+        bold = _ui_font(self._font_point_size, QFont.Weight.DemiBold)
+        row_h = self._table_row_height()
+        sec_h = self._section_row_height()
         row = 0
         flagged_samples: list[str] = []
         for preview in self.previews:
             risky = preview.sample in ambiguous or "不一致" in preview.orientation_note
             if risky:
                 flagged_samples.append(preview.sample)
-            title = QTableWidgetItem(f"{preview.sample}　·　{preview.orientation_note}")
+            title = QTableWidgetItem(f"{preview.sample}  ·  {preview.orientation_note}")
+            title.setData(Qt.ItemDataRole.UserRole, "section")
             title.setFont(bold)
+            title.setForeground(QBrush(COLOR_AMBIGUOUS_INK if risky else COLOR_SECTION_INK))
             title.setBackground(QBrush(COLOR_AMBIGUOUS if risky else COLOR_SECTION))
             table.setItem(row, 0, title)
+            table.setRowHeight(row, sec_h)
             if len(columns) > 1:
                 table.setSpan(row, 0, 1, len(columns))
             row += 1
@@ -1492,24 +2387,56 @@ class MainWindow(QMainWindow):
                     if risky:
                         item.setBackground(QBrush(COLOR_FLAGGED))
                     table.setItem(row, column, item)
+                table.setRowHeight(row, row_h)
                 row += 1
 
-        self.pairing_hint.setText(self._pairing_hint_text(flagged_samples))
+        self._fit_pairing_table_columns()
+        QTimer.singleShot(0, self._fit_pairing_table_columns)
+        hint_text = self._pairing_hint_text(flagged_samples)
+        self.pairing_hint.setText(hint_text)
+        self.pairing_hint.setVisible(bool(hint_text))
+
+    def _fit_pairing_table_columns(self) -> None:
+        if not hasattr(self, "pairing_table"):
+            return
+        table = self.pairing_table
+        cols = table.columnCount()
+        if cols <= 0:
+            return
+        table.resizeColumnsToContents()
+        metrics = QFontMetrics(_ui_font(self._font_point_size, QFont.Weight.Medium))
+        col0_min = max(84, metrics.horizontalAdvance("重复 10") + 28, table.columnWidth(0) + 16)
+        col0_w = min(col0_min, 160)
+        if cols == 1:
+            table.setColumnWidth(0, max(col0_w, table.viewport().width() - 2))
+            return
+
+        gene_count = cols - 1
+        natural = [
+            max(76, table.columnWidth(c) + 22) for c in range(1, cols)
+        ]
+        viewport_w = table.viewport().width()
+        avail = max(0, viewport_w - col0_w - 2)
+        table.setColumnWidth(0, col0_w)
+        if avail > 0 and sum(natural) <= avail:
+            base = avail // gene_count
+            remainder = avail - base * gene_count
+            for idx in range(gene_count):
+                w = max(natural[idx], base + (1 if idx < remainder else 0))
+                table.setColumnWidth(idx + 1, w)
+        else:
+            for idx, w in enumerate(natural):
+                table.setColumnWidth(idx + 1, w)
 
     def _pairing_hint_text(self, flagged: list[str]) -> str:
         if self.plate is None:
-            return "导入文件后这里会显示每个生物学重复的孔位配对"
+            return ""
         if flagged:
             return (
-                f"⚠ {'、'.join(flagged)} 的排列方向有歧义或不一致，上面已高亮，"
-                "请逐行确认；配对不对时改用左侧「孔位排列方向」手动指定。"
+                f"{'、'.join(flagged)} 排列方向存在歧义，已高亮标出；"
+                "可在左侧手动指定排列方向。"
             )
-        if not self.split_check.isChecked():
-            return (
-                "当前未开启生物学重复配对，同名复孔会被一起平均，"
-                "所以这里只列出每个基因用到的全部孔。"
-            )
-        return "各样本的排列方向都能明确识别，按上表配对内参与目标基因。"
+        return ""
 
     # ------------------------------------------------------------------ 内参列表
 
@@ -1527,6 +2454,7 @@ class MainWindow(QMainWindow):
         finally:
             self._updating = False
         self._update_reference_hint()
+        self._update_list_heights()
 
     def _on_reference_changed(self, _item: QListWidgetItem) -> None:
         if self._updating:
@@ -1536,14 +2464,27 @@ class MainWindow(QMainWindow):
 
     def _update_reference_hint(self) -> None:
         selected = self.reference_targets()
-        if not selected:
-            self.reference_hint.setText("尚未选择内参基因，计算前必须至少勾选一个")
+        if self.plate is None:
+            target_name = "metaPillNeutral"
+            self.reference_hint.setText("未导入")
+            self.reference_hint.setToolTip("勾选 1 个管家基因；多选时按几何平均计算")
+        elif not selected:
+            target_name = "metaBadgeMuted"
+            self.reference_hint.setText("请选择")
+            self.reference_hint.setToolTip("计算前请至少勾选 1 个内参基因")
         elif len(selected) == 1:
-            self.reference_hint.setText(f"当前内参：{selected[0]}")
+            target_name = "metaBadge"
+            self.reference_hint.setText(selected[0])
+            self.reference_hint.setToolTip(f"当前内参：{selected[0]}")
         else:
-            self.reference_hint.setText(
-                f"已选 {len(selected)} 个内参：{'、'.join(selected)}（按几何平均）"
-            )
+            target_name = "metaBadge"
+            self.reference_hint.setText(f"{len(selected)} 个 · 几何平均")
+            self.reference_hint.setToolTip(f"已选内参：{'、'.join(selected)}（按几何平均）")
+
+        if self.reference_hint.objectName() != target_name:
+            self.reference_hint.setObjectName(target_name)
+            self.reference_hint.style().unpolish(self.reference_hint)
+            self.reference_hint.style().polish(self.reference_hint)
 
     # ------------------------------------------------------------------ 分组表格
 
@@ -1583,14 +2524,21 @@ class MainWindow(QMainWindow):
             # 先清零行数，确保上一批单选按钮连同所在单元格控件一起被销毁
             table.setRowCount(0)
             table.setRowCount(len(self.groups))
+            row_h = self._table_row_height()
+            accent_bold = _ui_font(self._font_point_size, QFont.Weight.DemiBold)
             for row, group in enumerate(self.groups):
-                marker = QTableWidgetItem("●" if row == self._control_index else "")
+                is_ctrl = row == self._control_index
+                marker = QTableWidgetItem("●" if is_ctrl else "")
                 marker.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                if is_ctrl:
+                    marker.setFont(accent_bold)
+                    marker.setForeground(QBrush(COLOR_ACCENT))
                 marker.setToolTip("双击该行设置为对照组")
                 marker.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable)
                 table.setItem(row, 0, marker)
+
                 name_item = QTableWidgetItem(group.name)
-                name_item.setToolTip("双击可修改组名")
+                name_item.setToolTip("双击该行设对照；选中后按 F2 可修改组名")
                 table.setItem(row, 1, name_item)
 
                 samples_item = QTableWidgetItem("、".join(group.samples))
@@ -1599,8 +2547,21 @@ class MainWindow(QMainWindow):
                 )
                 samples_item.setToolTip(samples_item.text())
                 table.setItem(row, 2, samples_item)
+                table.setRowHeight(row, row_h)
         finally:
             self._updating = False
+        self._fit_group_table_columns()
+
+    def _fit_group_table_columns(self) -> None:
+        if not hasattr(self, "group_table"):
+            return
+        table = self.group_table
+        metrics = QFontMetrics(_ui_font(max(8.5, self._font_point_size - 1.0), QFont.Weight.Medium))
+        col0_w = max(46, metrics.horizontalAdvance("对照") + 18)
+        table.resizeColumnToContents(1)
+        col1_w = max(78, min(132, table.columnWidth(1) + 16))
+        table.setColumnWidth(0, col0_w)
+        table.setColumnWidth(1, col1_w)
 
     def _on_group_double_clicked(self, row: int, _column: int) -> None:
         """双击整行设置对照；单击只负责选择行。"""
@@ -1695,6 +2656,7 @@ class MainWindow(QMainWindow):
             rows = self._sorted_wells()
             table.clearContents()
             table.setRowCount(len(rows))
+            row_h = self._table_row_height()
             for row, (index, well) in enumerate(rows):
                 check = QTableWidgetItem()
                 check.setData(Qt.ItemDataRole.UserRole, index)
@@ -1726,13 +2688,38 @@ class MainWindow(QMainWindow):
                         )
                     table.setItem(row, offset, cell)
                 self._paint_well_row(row, well)
+                table.setRowHeight(row, row_h)
         finally:
             self._updating = False
+        self._fit_well_table_columns()
+
+    def _fit_well_table_columns(self) -> None:
+        """按内容和字号分配孔位表列宽，避免常规窗口下 Cq 被挤出视口。"""
+        if not hasattr(self, "well_table"):
+            return
+        table = self.well_table
+        if table.columnCount() < len(WELL_COLUMNS):
+            return
+        table.resizeColumnsToContents()
+        metrics = QFontMetrics(_ui_font(self._font_point_size, QFont.Weight.Medium))
+        min_widths = (
+            max(64, metrics.horizontalAdvance("参与计算") + 16),
+            max(50, metrics.horizontalAdvance("孔位") + 16),
+            max(64, metrics.horizontalAdvance("基因") + 20),
+            max(86, metrics.horizontalAdvance("样本") + 20),
+            max(46, metrics.horizontalAdvance("重复") + 14),
+            max(72, metrics.horizontalAdvance("所属分组") + 18),
+            max(62, metrics.horizontalAdvance("25.00") + 20),
+        )
+        for col, min_w in enumerate(min_widths):
+            table.setColumnWidth(col, max(min_w, table.columnWidth(col) + 10))
 
     def _paint_well_row(self, row: int, well: WellRecord) -> None:
-        """无效孔浅灰、复孔离散度偏高淡黄。"""
+        """无效孔浅灰弱化、复孔离散度偏高淡黄。"""
+        fg_brush: QBrush | None = None
         if not well.valid:
             color = COLOR_INVALID
+            fg_brush = QBrush(COLOR_INVALID_INK)
         elif well.included and self._qc_key(well) in self._qc_flags:
             color = COLOR_FLAGGED
         else:
@@ -1742,6 +2729,8 @@ class MainWindow(QMainWindow):
             item = self.well_table.item(row, column)
             if item is not None:
                 item.setBackground(brush)
+                if fg_brush is not None:
+                    item.setForeground(fg_brush)
 
     def _on_well_item_changed(self, item: QTableWidgetItem) -> None:
         if self._updating or item.column() != 0 or self.plate is None:
@@ -1784,6 +2773,8 @@ class MainWindow(QMainWindow):
         self.summary_table.setRowCount(0)
         self.summary_table.setMinimumHeight(80)
         self.summary_table.setMaximumHeight(16777215)
+        if hasattr(self, "_result_stack"):
+            self._result_stack.setCurrentIndex(0)
         self._show_warnings()
 
     def _populate_wide_view(self) -> None:
@@ -1801,17 +2792,24 @@ class MainWindow(QMainWindow):
         control_columns = {
             index for index, (_, group) in enumerate(wide.columns) if group == control
         }
-        bold = QFont(self.font())
-        bold.setBold(True)
+        gene_font = _ui_font(self._font_point_size, QFont.Weight.DemiBold)
+        group_font = _ui_font(self._font_point_size, QFont.Weight.Medium)
+        header_bg = QBrush(COLOR_WIDE_HEADER)
+        ctrl_header_bg = QBrush(COLOR_CONTROL_HEADER)
+        ctrl_bg = QBrush(COLOR_CONTROL)
+        ctrl_ink = QBrush(COLOR_ACCENT)
 
         for column in range(len(wide.columns)):
-            view.setItem(0, column, QTableWidgetItem(""))
+            blank = QTableWidgetItem("")
+            blank.setBackground(header_bg)
+            view.setItem(0, column, blank)
         for start, end, gene in wide.merge_spans():
             span = end - start + 1
             if span > 1:
                 view.setSpan(0, start, 1, span)
             item = QTableWidgetItem(gene)
-            item.setFont(bold)
+            item.setFont(gene_font)
+            item.setBackground(header_bg)
             item.setTextAlignment(
                 Qt.AlignmentFlag.AlignCenter | Qt.AlignmentFlag.AlignVCenter
             )
@@ -1819,9 +2817,15 @@ class MainWindow(QMainWindow):
 
         for column, group in enumerate(wide.group_header):
             item = QTableWidgetItem(group)
+            item.setFont(group_font)
             item.setTextAlignment(
                 Qt.AlignmentFlag.AlignCenter | Qt.AlignmentFlag.AlignVCenter
             )
+            if column in control_columns:
+                item.setBackground(ctrl_header_bg)
+                item.setForeground(ctrl_ink)
+            else:
+                item.setBackground(header_bg)
             view.setItem(1, column, item)
 
         for offset, values in enumerate(wide.rows):
@@ -1831,41 +2835,48 @@ class MainWindow(QMainWindow):
                 item.setTextAlignment(
                     Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
                 )
+                if column in control_columns:
+                    item.setBackground(ctrl_bg)
                 view.setItem(row, column, item)
 
-        # 从组名行开始上色：基因行是跨列合并的，染色会把整个基因块都带上
-        brush = QBrush(COLOR_CONTROL)
-        for column in control_columns:
-            for row in range(1, view.rowCount()):
-                item = view.item(row, column)
-                if item is not None:
-                    item.setBackground(brush)
-
-        view.resizeColumnsToContents()
+        self._fit_wide_table_columns()
         self._fit_result_tables()
-        QTimer.singleShot(0, self._fit_result_tables)
+        QTimer.singleShot(0, self._refit_tables)
         self.wide_hint.setText(
-            f"第 1 行是基因、第 2 行是分组，下面每行是一个复孔的 RQ；"
-            f"青列为对照组「{control}」。共 {len(wide.columns)} 列 × {len(wide.rows)} 行。"
+            f"{len(wide.columns)} 列 × {len(wide.rows)} 行  ·  对照 {control}"
         )
 
-    def _fit_table_to_rows(self, table: QTableWidget, *, empty_height: int = 80) -> None:
-        """按行数撑开表格，内部不再出竖向滚动条；整页不够高时由外层模块滚动。"""
+    def _fit_wide_table_columns(self) -> None:
+        if not hasattr(self, "wide_view") or self.wide_view.columnCount() == 0:
+            return
+        view = self.wide_view
+        view.resizeColumnsToContents()
+        for col in range(view.columnCount()):
+            view.setColumnWidth(col, max(84, view.columnWidth(col) + 22))
+
+    def _fit_table_to_rows(self, table: QTableWidget, *, empty_height: int = 84) -> None:
+        """按行数撑开表格并预留横向滚动条高度，杜绝滚动条压到最后一行数字。"""
         rows = table.rowCount()
         if rows == 0:
             table.setMinimumHeight(empty_height)
             table.setMaximumHeight(16777215)
             return
-        row_height = max(26, int(self._font_point_size * 2.6))
+        row_height = self._table_row_height()
         for row in range(rows):
             table.setRowHeight(row, row_height)
-        extra = 6
+        extra = 4
         header = table.horizontalHeader()
         if header is not None and header.isVisible():
             extra += max(header.height(), header.sizeHint().height())
         bar = table.horizontalScrollBar()
-        if bar is not None and bar.isVisible():
-            extra += bar.sizeHint().height()
+        total_col_w = sum(table.columnWidth(c) for c in range(table.columnCount()))
+        viewport_w = table.viewport().width()
+        needs_hbar = (bar is not None and bar.isVisible()) or (
+            viewport_w > 0 and total_col_w > viewport_w
+        )
+        if needs_hbar:
+            bar_h = bar.sizeHint().height() if bar is not None else 10
+            extra += max(14, bar_h + 6)
         height = row_height * rows + extra
         table.setMinimumHeight(height)
         table.setMaximumHeight(height)
@@ -1873,9 +2884,33 @@ class MainWindow(QMainWindow):
 
     def _fit_result_tables(self) -> None:
         if hasattr(self, "wide_view"):
+            self._fit_wide_table_columns()
             self._fit_table_to_rows(self.wide_view)
         if hasattr(self, "summary_table"):
             self._fit_table_to_rows(self.summary_table)
+
+    def _fit_summary_table_columns(self) -> None:
+        """按比例均匀分配分组汇总列宽，避免末列标准差占据半张表。"""
+        if not hasattr(self, "summary_table"):
+            return
+        table = self.summary_table
+        cols = table.columnCount()
+        if cols != len(SUMMARY_COLUMNS):
+            return
+        table.resizeColumnsToContents()
+        natural = [max(56, table.columnWidth(c) + 22) for c in range(cols)]
+        avail = table.viewport().width() - 2
+        if avail <= 0 or sum(natural) >= avail:
+            for c, w in enumerate(natural):
+                table.setColumnWidth(c, w)
+            return
+        weights = (0.22, 0.28, 0.10, 0.20, 0.20)
+        widths = [max(natural[i], int(avail * weights[i])) for i in range(cols)]
+        diff = avail - sum(widths)
+        if diff > 0:
+            widths[1] += diff
+        for c, w in enumerate(widths):
+            table.setColumnWidth(c, w)
 
     def _populate_summary_table(self) -> None:
         result = self.result
@@ -1902,9 +2937,9 @@ class MainWindow(QMainWindow):
                         Qt.AlignmentFlag.AlignCenter | Qt.AlignmentFlag.AlignVCenter
                     )
                 table.setItem(row, column, item)
-        table.resizeColumnsToContents()
+        self._fit_summary_table_columns()
         self._fit_result_tables()
-        QTimer.singleShot(0, self._fit_result_tables)
+        QTimer.singleShot(0, self._refit_tables)
 
     def _show_warnings(self) -> None:
         messages: list[str] = []
@@ -1912,12 +2947,15 @@ class MainWindow(QMainWindow):
             messages.extend(self.plate.warnings)
         if self.result is not None:
             messages.extend(self.result.warnings)
-        if messages:
-            self.warning_view.setStyleSheet("color: #8A5300;")
+        has_warnings = bool(messages)
+        if has_warnings:
             self.warning_view.setPlainText("\n".join(f"· {text}" for text in messages))
         else:
-            self.warning_view.setStyleSheet("color: #0B6F6A;")
             self.warning_view.setPlainText("无异常")
+        if hasattr(self, "_warning_box"):
+            self._warning_box.setVisible(has_warnings)
+        if hasattr(self, "_healthy_row"):
+            self._healthy_row.setVisible(not has_warnings)
 
     def collect_alerts(self) -> list[str]:
         """需要顶到摘要行旁边的高危提示：结果作废、拆分歧义、方向不一致、降级、整个生物学重复出局。
@@ -1942,10 +2980,12 @@ class MainWindow(QMainWindow):
         alerts = self.collect_alerts()
         self.alert_banner.setVisible(bool(alerts))
         if alerts:
-            head = f"⚠ 需要注意（{len(alerts)} 条）"
-            self.alert_banner.setText(
-                head + "\n" + "\n".join(f"· {text}" for text in alerts)
-            )
+            if len(alerts) == 1:
+                self.alert_banner.setText(alerts[0])
+            else:
+                self.alert_banner.setText(
+                    f"需要注意（{len(alerts)} 条）  ·  " + "  /  ".join(alerts)
+                )
         else:
             self.alert_banner.clear()
 
@@ -1962,15 +3002,22 @@ class MainWindow(QMainWindow):
         loaded = self.plate is not None
         computed = self.wide is not None and not self._results_stale
         split_on = self.split_check.isChecked()
+        use_max_cycle = self._undetected_policy() == "max_cycle"
         self.run_info_btn.setEnabled(loaded and bool(self.plate.run_info))
         self.calc_btn.setEnabled(loaded)
         self.calc_btn.setText("重新计算" if self._results_stale else "开始计算")
+        btn_style = "primaryButtonStale" if self._results_stale else "primaryButton"
+        if self.calc_btn.objectName() != btn_style:
+            self.calc_btn.setObjectName(btn_style)
+            self.calc_btn.style().unpolish(self.calc_btn)
+            self.calc_btn.style().polish(self.calc_btn)
         for widget in (
             self.split_check, self.move_up_btn, self.move_down_btn, self.regroup_btn,
             self.check_all_btn, self.check_none_btn, self.check_valid_btn, self.sort_combo,
         ):
             widget.setEnabled(loaded)
         self.direction_combo.setEnabled(loaded and split_on)
+        self.max_cycle_spin.setEnabled(use_max_cycle)
         self.merge_check.setEnabled(loaded)
         for widget in (self.copy_all_btn, self.copy_values_btn, self.export_btn):
             widget.setEnabled(computed)
